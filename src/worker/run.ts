@@ -1,0 +1,176 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Graph } from "../graph/input.js";
+import { AxiError } from "../output/errors.js";
+
+export type Runtime = {
+  pythonPath: string;
+  pythonVersion: string;
+  mlxVersion: string;
+  graphVersion: string;
+  clusterVersion: string;
+  cpu: boolean;
+  gpu: boolean;
+  hardware: string;
+  os: string;
+};
+
+type Device = "cpu" | "gpu";
+
+export type Benchmark = {
+  runtime: Runtime;
+  usedDevice: Device;
+  aggregation: "gather-scatter" | "fused-auto";
+  medianMs: number;
+  p95Ms: number;
+  samples: number;
+  seed: number;
+};
+
+type ProbeRequest = { action: "probe" };
+type BenchRequest = { action: "bench"; graph: Graph; device: Device; steps: number };
+type Request = ProbeRequest | BenchRequest;
+
+const version = 1;
+const worker = fileURLToPath(new URL("./graph.py", import.meta.url));
+const packagePython = fileURLToPath(new URL("../../.venv/bin/python", import.meta.url));
+const maxPipeBytes = 64 * 1024;
+const deadlineMs = 30_000;
+
+function suggestion(action: Request["action"], paths: string[]): string {
+  const command = action === "probe" ? "doctor" : "bench";
+  return `For ${action} (mlx-graph-axi ${command}), check Python ${paths.map(path => JSON.stringify(path)).join(" or ")} and worker ${JSON.stringify(worker)}; run uv sync in the package/project or select a working interpreter with --python or MLX_GRAPH_AXI_PYTHON.`;
+}
+
+async function selectPython(explicit: string | undefined, action: Request["action"]): Promise<string> {
+  if (process.platform !== "darwin" || process.arch !== "arm64") {
+    throw new AxiError("Native MLX requires macOS arm64.", `Run mlx-graph-axi ${action === "probe" ? "doctor" : "bench"} on Apple Silicon; inspect works without MLX.`);
+  }
+  const configured = explicit ?? process.env.MLX_GRAPH_AXI_PYTHON;
+  if (configured !== undefined) return configured;
+  const candidates = [...new Set([packagePython, resolve(".venv/bin/python")])];
+  for (const path of candidates) {
+    try {
+      if ((await stat(path)).isFile()) return path;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw new AxiError(`Cannot inspect Python interpreter: ${String(error)}`, suggestion(action, [path]));
+      }
+    }
+  }
+  throw new AxiError("No Python interpreter found for MLX.", suggestion(action, candidates));
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isRuntime(value: unknown): value is Runtime {
+  return record(value) && typeof value.cpu === "boolean" && typeof value.gpu === "boolean" &&
+    [value.pythonPath, value.pythonVersion, value.mlxVersion, value.graphVersion,
+      value.clusterVersion, value.hardware, value.os].every(nonempty);
+}
+
+function duration(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isBenchmark(value: unknown, request: BenchRequest): value is Benchmark {
+  return record(value) && isRuntime(value.runtime) && value.usedDevice === request.device &&
+    value.aggregation === (request.device === "cpu" ? "gather-scatter" : "fused-auto") &&
+    value.runtime[request.device] && duration(value.medianMs) && duration(value.p95Ms) &&
+    value.samples === request.steps && value.seed === 7;
+}
+
+export function runWorker(python: string, request: ProbeRequest, timeoutMs?: number): Promise<Runtime>;
+export function runWorker(python: string, request: BenchRequest, timeoutMs?: number): Promise<Benchmark>;
+export async function runWorker(python: string, request: Request, timeoutMs = deadlineMs): Promise<Runtime | Benchmark> {
+  const failure = (message: string) => new AxiError(`MLX ${request.action}: ${message}`, suggestion(request.action, [python]));
+  let child: ChildProcessWithoutNullStreams;
+  let payload: string;
+  try {
+    payload = JSON.stringify({ version, ...request });
+    child = spawn(python, ["-B", worker], { stdio: ["pipe", "pipe", "pipe"] });
+  } catch (error) {
+    throw failure(String(error));
+  }
+
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    let inputError: Error | undefined;
+    const timeout = Math.min(timeoutMs, deadlineMs);
+    const timer = setTimeout(() => abort(`worker timed out after ${timeout} ms`), timeout);
+
+    function abort(message: string) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (child.pid !== undefined) child.kill("SIGKILL");
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      reject(failure(message));
+    }
+
+    function collect(pipe: typeof child.stdout, name: string): Buffer[] {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      pipe.on("error", (error: Error) => abort(`${name}: ${error.message}`));
+      pipe.on("data", (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > maxPipeBytes) abort(`${name} exceeded the worker output limit`);
+        else chunks.push(chunk);
+      });
+      return chunks;
+    }
+
+    const stdout = collect(child.stdout, "stdout");
+    const stderr = collect(child.stderr, "stderr");
+    child.on("error", (error) => abort(error.message));
+    child.stdin.on("error", (error: Error) => { inputError = error; });
+    child.on("close", (code, signal) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      const diagnostics = Buffer.concat(stderr).toString("utf8").trim();
+      const fail = (message: string) => reject(failure(diagnostics ? `${message}: ${diagnostics}` : message));
+      let reply: unknown;
+      try {
+        reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(stdout)));
+      } catch {
+        // A worker that could not start may only have reported diagnostics to stderr.
+      }
+      if (record(reply) && reply.version === version && reply.ok === false && nonempty(reply.error)) {
+        fail(reply.error);
+      } else if (code !== 0) {
+        fail(signal ? `worker terminated by ${signal}` : `worker exited with status ${code}`);
+      } else if (inputError) {
+        fail(`cannot write worker request: ${inputError.message}`);
+      } else if (!record(reply) || reply.version !== version || reply.ok !== true) {
+        fail("invalid worker response (expected one versioned JSON object)");
+      } else if (request.action === "probe" && isRuntime(reply.result)) {
+        resolve(reply.result);
+      } else if (request.action === "bench" && isBenchmark(reply.result, request)) {
+        resolve(reply.result);
+      } else {
+        fail("invalid worker response (unexpected result fields)");
+      }
+    });
+    child.stdin.end(payload);
+  });
+}
+
+export async function probeRuntime(python?: string): Promise<Runtime> {
+  return runWorker(await selectPython(python, "probe"), { action: "probe" });
+}
+
+export async function benchmark(python: string | undefined, graph: Graph, device: Device, steps: number): Promise<Benchmark> {
+  return runWorker(await selectPython(python, "bench"), { action: "bench", graph, device, steps });
+}

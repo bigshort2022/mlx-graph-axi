@@ -1,0 +1,9 @@
+# Commands
+
+No arguments report live runtime availability without running a benchmark. `doctor` diagnoses the selected native interpreter and reports actual CPU/Metal availability and package versions. Missing Metal can still be a valid CPU-only environment; a requested GPU must not fall back. Missing required runtime yields an actionable error on `doctor`, not a failed home view. Outside macOS arm64, home reports unsupported and native commands fail, while inspect/help still work.
+
+`inspect <path>|--fixture` reports identity, graph counts, and eligibility or reasons. `bench <path>|--fixture` requires eligibility and runs one device (`--device cpu|gpu`, default `gpu`), five warm-ups, then `--steps` (1–100, default 30) forward calls. Model: upstream `GCNConv(F, 16, bias=False, add_self_loops=True)`, float32, seed 7, normalized, immutable edge array reused. Prepare inputs/weights outside timing, evaluate each forward to completion, and use monotonic wall time. Report median and nearest-rank p95 in ms, samples, requested/used device, seed, graph digest/dimensions, Python/MLX/graph/cluster versions, hardware, and OS. Report no timings if it fails. No claims beyond warm full-batch GCN forward.
+
+Native aggregation is selected before timing: CPU uses upstream gather/scatter and GPU requires upstream fused auto mode. The result reports the selected aggregation. These configurations are not a device-only comparison.
+
+Default stdout is TOON with bounded diagnostics and parameterized next steps; `--json` emits one JSON object. Each command has `--help` with flags/defaults/examples. Exits: 0 success, 1 input or runtime error, 2 usage. Syntax errors are resolved before I/O or dependency checks. Use `--full` to disable diagnostic truncation. No interactive prompts or implicit writes.

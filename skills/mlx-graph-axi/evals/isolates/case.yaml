@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: isolates
+expected_outcome: |
+  Use doctor then inspect; preserve isolates as feature rows. Treat the fixture as smoke only; request Metal and check eligibility before measuring the target.
