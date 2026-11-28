@@ -68,6 +68,12 @@ describe("local graph input", () => {
     ]));
   });
 
+  it("accepts the widest supported feature rows", async () => {
+    const graph = { ...fixture, node_features: Array(4).fill(Array(1024).fill(0.5)) };
+    await writeFile(path, JSON.stringify(graph));
+    await expect(loadGraph(path)).resolves.toMatchObject({ nodes: 4, features: 1024, benchmarkReasons: [] });
+  });
+
   it("accepts empty topology for inspection but not benchmarking", async () => {
     await writeFile(path, JSON.stringify({ ...fixture, edge_index: [[], []] }));
     const loaded = await loadGraph(path);
@@ -91,7 +97,7 @@ describe("local graph input", () => {
     ["wrong feature row count", { ...fixture, node_features: [[0, 0]] }, /node_features/i],
     ["ragged features", { ...fixture, node_features: [[0, 0], [0], [0, 0], [0, 0]] }, /node_features/i],
     ["empty features", { ...fixture, node_features: [[], [], [], []] }, /node_features/i],
-    ["wide features", { ...fixture, node_features: Array(4).fill(Array(129).fill(0)) }, /node_features/i],
+    ["wide features", { ...fixture, node_features: Array(4).fill(Array(1025).fill(0)) }, /node_features/i],
     ["nonnumeric features", { ...fixture, node_features: [["0", 0], [0, 0], [0, 0], [0, 0]] }, /float32/i],
     ["float32 overflow", { ...fixture, node_features: [[1e39, 0], [0, 0], [0, 0], [0, 0]] }, /float32/i],
   ] as const)("rejects %s", async (_label, input, message) => {

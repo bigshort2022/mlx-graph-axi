@@ -12,6 +12,7 @@ export type Graph = {
 
 const fixture = new URL("../../fixtures/four-node.json", import.meta.url);
 const maxBytes = 8 * 1024 * 1024;
+const maxFeatures = 1024;
 const graphFields = ["schema_version", "num_nodes", "edge_index", "node_features"];
 
 function invalidGraph(message: string): never {
@@ -111,8 +112,8 @@ export async function loadGraph(path?: string): Promise<{
     invalidGraph("node_features must have exactly num_nodes rows.");
   }
   const firstRow: unknown = node_features[0];
-  if (!Array.isArray(firstRow) || firstRow.length < 1 || firstRow.length > 128) {
-    invalidGraph("node_features rows must have between 1 and 128 columns.");
+  if (!Array.isArray(firstRow) || firstRow.length < 1 || firstRow.length > maxFeatures) {
+    invalidGraph(`node_features rows must have between 1 and ${maxFeatures} columns.`);
   }
   const features = firstRow.length;
   for (let rowIndex = 0; rowIndex < nodes; rowIndex++) {
