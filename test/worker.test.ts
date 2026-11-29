@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AxiError } from "../src/output/errors.js";
 import { benchmark, probeRuntime, runWorker, workerDeadlineMs } from "../src/worker/run.js";
-import { LEASE_SUMMARY, RUNTIME } from "./coordination-fixtures.js";
+import { HOST_CPU, LEASE_SUMMARY, RUNTIME } from "./coordination-fixtures.js";
 
 const dirs: string[] = [];
 const graph = { schema_version: 1 as const, num_nodes: 2, edge_index: [[0, 1], [1, 0]] as [number[], number[]], node_features: [[1], [2]] };
@@ -68,7 +68,7 @@ it.skipIf(native)("reports unsupported architecture before selecting Python", as
   await expect(probeRuntime("/no/python")).rejects.toThrow(/macOS arm64/i);
 });
 
-const timing = { runtime: RUNTIME, usedDevice: "gpu", aggregation: "fused-auto", medianMs: 0.24, p95Ms: 0.31, samples: 1, seed: 7 };
+const timing = { runtime: RUNTIME, usedDevice: "gpu", aggregation: "fused-auto", medianMs: 0.24, p95Ms: 0.31, samples: 1, seed: 7, hostCpu: HOST_CPU };
 const coordinate = { gpuAxi: "/fake/gpu-axi", wait: 0, purpose: "mlx-graph-axi bench gpu sha256:0123456789ab steps:1" };
 const benchRequest = { action: "bench" as const, graph, device: "gpu" as const, steps: 1 };
 
@@ -98,6 +98,17 @@ describe.skipIf(process.platform === "win32")("coordinated worker protocol", () 
     const path = replying({ version: 2, ok: true, result });
     await expect(runWorker(path, { ...benchRequest, ...(coordinated ? { coordinate } : {}) }))
       .rejects.toThrow(/unexpected result fields/);
+  });
+
+  it("rejects a result without host CPU conditions", async () => {
+    const { hostCpu: _, ...withoutHostCpu } = timing;
+    await expect(runWorker(replying({ version: 2, ok: true, result: withoutHostCpu }), benchRequest))
+      .rejects.toThrow(/unexpected result fields/);
+  });
+
+  it("accepts unmeasured host CPU conditions as null", async () => {
+    const path = replying({ version: 2, ok: true, result: { ...timing, hostCpu: { ghz: null, ipc: null } } });
+    await expect(runWorker(path, benchRequest)).resolves.toMatchObject({ hostCpu: { ghz: null, ipc: null } });
   });
 
   it("keeps gpu-axi's code and suggestion from a coded failure", async () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { ADMITTED, fakeGpuAxi, LEASE_SUMMARY, RUNTIME } from "./coordination-fixtures.js";
+import { ADMITTED, fakeGpuAxi, HOST_CPU, LEASE_SUMMARY, RUNTIME } from "./coordination-fixtures.js";
 
 const bin = fileURLToPath(new URL("../bin/mlx-graph-axi.js", import.meta.url));
 const fixture = fileURLToPath(new URL("../fixtures/four-node.json", import.meta.url));
@@ -122,7 +122,7 @@ describe.skipIf(!native)("coordinated bench output", () => {
   }
   const gpuResult = (extra: object) => ({
     version: 2, ok: true,
-    result: { runtime: RUNTIME, usedDevice: "gpu", aggregation: "fused-auto", medianMs: 0.24, p95Ms: 0.31, samples: 3, seed: 7, ...extra },
+    result: { runtime: RUNTIME, usedDevice: "gpu", aggregation: "fused-auto", medianMs: 0.24, p95Ms: 0.31, samples: 3, seed: 7, hostCpu: HOST_CPU, ...extra },
   });
   const setup = (reply: object) => {
     const dir = tempDir();
@@ -171,7 +171,7 @@ describe.skipIf(!native)("coordinated bench output", () => {
   it("reports CPU admission beside the timings without a wait", () => {
     const { dir, env } = setup({
       version: 2, ok: true,
-      result: { runtime: RUNTIME, usedDevice: "cpu", aggregation: "gather-scatter", medianMs: 0.5, p95Ms: 0.6, samples: 3, seed: 7, gpuAdmission: ADMITTED },
+      result: { runtime: RUNTIME, usedDevice: "cpu", aggregation: "gather-scatter", medianMs: 0.5, p95Ms: 0.6, samples: 3, seed: 7, hostCpu: HOST_CPU, gpuAdmission: ADMITTED },
     });
     const out = runWith(env, "bench", "--fixture", "--device", "cpu", "--steps", "3", "--coordinate", "--json");
     expect(out.status).toBe(0);
@@ -179,5 +179,12 @@ describe.skipIf(!native)("coordinated bench output", () => {
     expect(JSON.parse(readFileSync(join(dir, "request.json"), "utf8")).coordinate.wait).toBe(0);
     expect(runWith(env, "bench", "--fixture", "--device", "cpu", "--steps", "3", "--coordinate").stdout)
       .toContain("gpuAdmission[1]{label,admitted,otherGpuPct,ram,attribution}:\n  clean,true,0.3,normal,verified");
+  });
+
+  it("reports host CPU conditions in JSON and in TOON before the graph", () => {
+    const { env } = setup(gpuResult({ gpuLease: LEASE_SUMMARY }));
+    expect(runWith(env, "bench", "--fixture", "--steps", "3", "--coordinate", "--json").json().hostCpu).toEqual(HOST_CPU);
+    const toon = runWith(env, "bench", "--fixture", "--steps", "3", "--coordinate").stdout;
+    expect(toon).toMatch(/gpuLeaseCalibration: passed\nhostCpu\[1\]\{ghz,ipc\}:\n {2}3\.74,6\.37\ngraph\[1\]/);
   });
 });

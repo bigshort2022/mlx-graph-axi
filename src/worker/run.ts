@@ -48,6 +48,9 @@ export type GpuAdmission = {
   attribution: string;
 };
 
+/** Effective clock and instructions per cycle of the worker over the timed passes; null when unmeasured. */
+export type HostCpu = { ghz: number | null; ipc: number | null };
+
 export type Benchmark = {
   runtime: Runtime;
   usedDevice: Device;
@@ -56,6 +59,7 @@ export type Benchmark = {
   p95Ms: number;
   samples: number;
   seed: number;
+  hostCpu: HostCpu;
   gpuLease?: GpuLease;
   gpuAdmission?: GpuAdmission;
 };
@@ -158,11 +162,16 @@ function duration(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+function isHostCpu(value: unknown): value is HostCpu {
+  return record(value) &&
+    [value.ghz, value.ipc].every((v) => v === null || (typeof v === "number" && Number.isFinite(v) && v > 0));
+}
+
 function isBenchmark(value: unknown, request: BenchRequest): value is Benchmark {
   return record(value) && isRuntime(value.runtime) && value.usedDevice === request.device &&
     value.aggregation === (request.device === "cpu" ? "gather-scatter" : "fused-auto") &&
     value.runtime[request.device] && duration(value.medianMs) && duration(value.p95Ms) &&
-    value.samples === request.steps && value.seed === 7 && hasCoordination(value, request);
+    value.samples === request.steps && value.seed === 7 && isHostCpu(value.hostCpu) && hasCoordination(value, request);
 }
 
 export function runWorker(python: string, request: ProbeRequest, timeoutMs?: number): Promise<Runtime>;

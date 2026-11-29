@@ -6,6 +6,8 @@ No arguments report live runtime availability without running a benchmark. `doct
 
 Native aggregation is selected before timing: CPU uses upstream gather/scatter and GPU requires upstream fused auto mode. The result reports the selected aggregation. These configurations are not a device-only comparison.
 
+**Host CPU conditions.** Every `bench` result reports `hostCpu: {ghz, ipc}`, measured on the worker process (all its threads) over the timed passes only, with or without `--coordinate`. `ghz` is CPU cycles per CPU-second (the effective clock), and `ipc` is instructions per cycle; both come from the operating system's per-process counters (`proc_pid_rusage`). A value that cannot be measured is `null`, never 0. These are conditions, not a verdict: compared with the same graph and device on the same Mac, a lower `ghz` or `ipc` indicates interference from other processes sharing the CPU, which `gpu-axi` does not measure. Measured on this Mac, CPU outlier runs 1.3–1.5× slower showed the clock falling from 3.74 to about 3.0 GHz and IPC from 6.4 to about 5.4, on performance cores, with little waiting to run. TOON prints `hostCpu[1]{ghz,ipc}` after the coordination lines and before `graph[1]`.
+
 Default stdout is TOON with bounded diagnostics and parameterized next steps; `--json` emits one JSON object. Each command has `--help` with flags/defaults/examples. Exits: 0 success, 1 input or runtime error, 2 usage. Errors report `error` and `suggestion`; an error that has a stable code (all `bench --coordinate` failures) adds `code` between them. Syntax errors are resolved before I/O or dependency checks. Use `--full` to disable diagnostic truncation. No interactive prompts or implicit writes.
 
 ## GPU coordination: `bench --coordinate`

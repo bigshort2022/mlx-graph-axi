@@ -109,7 +109,7 @@ for (let round = 1; round <= RUNS; round++) {
       runs.push({
         round, graph: entry.id, device, label: condition.label, otherGpuPct: condition.otherGpuPct ?? null,
         meanMHz: condition.meanMHz ?? null, deviceActivePct: condition.deviceActivePct ?? null,
-        medianMs: reply.medianMs, p95Ms: reply.p95Ms,
+        hostCpuGhz: reply.hostCpu.ghz, hostCpuIpc: reply.hostCpu.ipc, medianMs: reply.medianMs, p95Ms: reply.p95Ms,
       });
     }
   }

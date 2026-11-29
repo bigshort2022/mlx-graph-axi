@@ -62,6 +62,7 @@ export const benchCommand: CommandModule = {
         emitKV([["workload", BENCH_WORKLOAD], ["requestedDevice", requestedDevice], ["aggregation", measured.aggregation], ["seed", measured.seed]]),
         emitList("timing", [timing], ["usedDevice", "samples", "medianMs", "p95Ms"]),
         ...coordinationToon(measured),
+        emitList("hostCpu", [measured.hostCpu], ["ghz", "ipc"]),
         emitList("graph", [{ nodes, edges, features, sha256 }], ["nodes", "edges", "features", "sha256"]),
         ...runtimeToon(measured.runtime),
       ]);

@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import platform
@@ -14,6 +15,49 @@ VERSION = 2
 SEED = 7
 WARMUPS = 5
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
+
+
+class _RusageInfoV6(ctypes.Structure):
+    # struct rusage_info_v6 (<sys/resource.h>): a 16-byte UUID, then uint64 counters. 72 slots cover it.
+    _fields_ = [("uuid", ctypes.c_uint8 * 16), ("counters", ctypes.c_uint64 * 72)]
+
+
+class _TimebaseInfo(ctypes.Structure):
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+
+RUSAGE_INFO_V6 = 6
+USER_TIME, SYSTEM_TIME, INSTRUCTIONS, CYCLES = 0, 1, 29, 30
+_host_counters = None
+
+
+def cpu_counters():
+    """(CPU ns, cycles, instructions) of this process from proc_pid_rusage, or None when unavailable."""
+    global _host_counters
+    try:
+        if _host_counters is None:
+            timebase = _TimebaseInfo()
+            ctypes.CDLL("/usr/lib/libSystem.dylib").mach_timebase_info(ctypes.byref(timebase))
+            _host_counters = (ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage, timebase.numer / timebase.denom)
+        proc_pid_rusage, ns_per_tick = _host_counters
+        info = _RusageInfoV6()
+        if proc_pid_rusage(os.getpid(), RUSAGE_INFO_V6, ctypes.byref(info)) != 0:
+            return None
+        c = info.counters
+        return (c[USER_TIME] + c[SYSTEM_TIME]) * ns_per_tick, c[CYCLES], c[INSTRUCTIONS]
+    except (OSError, AttributeError):
+        return None
+
+
+def host_cpu(before, after):
+    """Effective clock (cycles per CPU-ns = GHz) and instructions per cycle between two cpu_counters() reads."""
+    if before is None or after is None:
+        return {"ghz": None, "ipc": None}
+    cpu_ns, cycles, instructions = (b - a for a, b in zip(before, after))
+    return {
+        "ghz": round(cycles / cpu_ns, 2) if cpu_ns > 0 and cycles > 0 else None,
+        "ipc": round(instructions / cycles, 2) if cycles > 0 and instructions > 0 else None,
+    }
 
 
 def available(mx, device):
@@ -95,21 +139,22 @@ def measure(mx, graph, device, steps, timed_region=lambda run: (run(), {})):
 
         def timed():
             elapsed_ns = []
+            before = cpu_counters()
             for _ in range(steps):
                 start_ns = time.perf_counter_ns()
                 mx.eval(forward_gcn(layer, edges, features))
                 elapsed_ns.append(time.perf_counter_ns() - start_ns)
-            return elapsed_ns
+            return elapsed_ns, host_cpu(before, cpu_counters())
 
-        elapsed_ns, extra = timed_region(timed)
-    return aggregation, elapsed_ns, extra
+        timing, extra = timed_region(timed)
+    return aggregation, timing, extra
 
 
 def benchmark(mx, graph, device, steps, runtime, coordinate):
     if not runtime[device]:
         raise RuntimeError(f"{'GPU (Metal)' if device == 'gpu' else 'CPU'} unavailable; no device fallback")
     if coordinate is None:
-        aggregation, elapsed_ns, extra = measure(mx, graph, device, steps)
+        aggregation, (elapsed_ns, host), extra = measure(mx, graph, device, steps)
     elif device == "gpu":
         # This process submits the GPU work, so it is the lease holder (gpu-axi design 8.3, 13.2). The claim
         # follows the warm-ups: their first kernel uses show as unattributed GPU time inside a lease.
@@ -118,10 +163,10 @@ def benchmark(mx, graph, device, steps, runtime, coordinate):
                 coordinate["gpuAxi"], os.getpid(), coordinate["purpose"], coordinate["wait"], run)
             return elapsed_ns, {"gpuLease": lease}
 
-        aggregation, elapsed_ns, extra = measure(mx, graph, device, steps, leased)
+        aggregation, (elapsed_ns, host), extra = measure(mx, graph, device, steps, leased)
     else:
         admission = coordination.admission(coordinate["gpuAxi"])
-        aggregation, elapsed_ns, _ = measure(mx, graph, device, steps)
+        aggregation, (elapsed_ns, host), _ = measure(mx, graph, device, steps)
         extra = {"gpuAdmission": admission}
 
     elapsed_ns.sort()
@@ -134,6 +179,7 @@ def benchmark(mx, graph, device, steps, runtime, coordinate):
         "p95Ms": elapsed_ns[p95_index] / 1_000_000,
         "samples": steps,
         "seed": SEED,
+        "hostCpu": host,
         **extra,
     }
 

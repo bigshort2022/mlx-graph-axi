@@ -34,6 +34,8 @@ export const RUNTIME = {
   pythonPath: "/fake/python", pythonVersion: "3.12.8", mlxVersion: "0.32.5", graphVersion: "0.6.1", clusterVersion: "0.1.4",
   cpu: true, gpu: true, hardware: "Apple M4 Pro", os: "macOS 26.4.1",
 };
+/** A worker's host CPU conditions over the timed passes (specs/commands.md). */
+export const HOST_CPU = { ghz: 3.74, ipc: 6.37 };
 
 const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 const ok = (body: object): FakeReply => ({ stdout: JSON.stringify(body) });

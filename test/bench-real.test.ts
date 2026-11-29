@@ -47,6 +47,11 @@ describe.skipIf(process.env.MLX_GRAPH_AXI_REAL !== "1")("native MLX GCN benchmar
       expect(Number.isFinite(ms)).toBe(true);
       expect(ms).toBeGreaterThanOrEqual(0);
     }
+    // An Apple Silicon core runs at most a few GHz and retires at most ~10 instructions per cycle.
+    expect(report.hostCpu.ghz).toBeGreaterThan(0.5);
+    expect(report.hostCpu.ghz).toBeLessThan(6);
+    expect(report.hostCpu.ipc).toBeGreaterThan(0.05);
+    expect(report.hostCpu.ipc).toBeLessThan(12);
 
     const check = spawnSync(report.runtime.pythonPath, [oracle, worker, device], { encoding: "utf8", timeout: 30_000 });
     expect(check.error).toBeUndefined();
