@@ -5,6 +5,7 @@ export const DESCRIPTION = "Inspect local graph data and benchmark an MLX GCN fo
 export const BENCH_WORKLOAD = "warm full-batch GCN forward";
 export const DEFAULT_STEPS = 30;
 export const MAX_STEPS = 100;
+export const MAX_WAIT_SECONDS = 600;
 
 const outputFlags: FlagSpec[] = [
   { name: "json", type: "boolean", description: "emit JSON instead of TOON" },
@@ -35,7 +36,13 @@ export const benchSpec: CommandSpec = {
   flags: [...outputFlags, python, fixture,
     { name: "device", type: "string", default: "gpu", values: ["cpu", "gpu"], description: "do not substitute another device" },
     { name: "steps", type: "string", default: String(DEFAULT_STEPS), description: `timed passes (1–${MAX_STEPS}), after five warm-ups` },
+    { name: "coordinate", type: "boolean", description: "bracket the run with a gpu-axi lease (gpu) or admission check (cpu) and report its contention label; needs gpu-axi" },
+    { name: "wait", type: "string", description: `seconds to wait for the gpu-axi lease (0–${MAX_WAIT_SECONDS}, default 0); needs --coordinate --device gpu` },
   ],
-  examples: [`${TOOL} bench --fixture --device gpu --steps 5`, `${TOOL} bench graph.json --device cpu --json`],
+  examples: [
+    `${TOOL} bench --fixture --device gpu --steps 5`,
+    `${TOOL} bench graph.json --device cpu --json`,
+    `${TOOL} bench graph.json --device gpu --coordinate --wait 60 --json`,
+  ],
 };
 export const commandSpecs = [doctorSpec, inspectSpec, benchSpec];
