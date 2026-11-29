@@ -58,3 +58,15 @@ npx -y axi-axi validate "node bin/mlx-graph-axi.js" --dir .
 The portable CI job does not stand in for the release hardware gate: run `test:mlx` on a Mac with working Metal before shipping.
 
 CLI metadata lives in `src/cli/commands.ts`; skill routing in `src/skill/content.ts`. After editing either, build and run `npm run skill:gen`. The benchmark uses upstream `GCNConv` with normalization and self-loops; no cross-framework speedup is implied.
+
+## Pilot corpus
+
+`corpus/manifest.json` pins 100 real graphs (MUTAG, 128 PROTEINS graphs, and the Elliptic Bitcoin time steps) by source and output hash ([spec](specs/corpus.md)). These development commands download into the git-ignored `.corpus/` directory and are not shipped:
+
+```sh
+npm run corpus:build                # ~153 MB of downloads; exits 1 on any hash or inspect mismatch
+npm run corpus:gate:correctness     # worker GCN vs a float64 reference, CPU and GPU, every eligible graph
+npm run corpus:gate:repeatability   # 5 coordinated bench runs per graph and device; needs a quiet GPU
+```
+
+The repeatability gate needs `gpu-axi` and starts only when `gpu-axi admit` reports `clean`. On a Mac with an active display, WindowServer alone can exceed that limit.

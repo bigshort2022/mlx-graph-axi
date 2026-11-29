@@ -147,3 +147,40 @@ export function compareGraph(expected, actual) {
   }
   return mismatches;
 }
+
+/** Largest allowed (max − min) / min of a graph's per-process medians (specs/corpus.md). */
+export const MAX_SPREAD = 0.2;
+
+/**
+ * Repeatability verdict per graph and device. Every run counts: a run that is
+ * not clean or a failed process fails the verdict, it is never dropped.
+ */
+export function repeatabilityVerdicts(runs, expectedRuns) {
+  const groups = new Map();
+  for (const run of runs) {
+    const key = `${run.graph}\u0000${run.device}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(run);
+  }
+  return [...groups.values()].map((group) => {
+    const completed = group.filter((run) => run.error === undefined);
+    const labels = {};
+    for (const run of completed) labels[run.label] = (labels[run.label] ?? 0) + 1;
+    const medians = completed.map((run) => run.medianMs);
+    const minMs = medians.length > 0 ? Math.min(...medians) : null;
+    const maxMs = medians.length > 0 ? Math.max(...medians) : null;
+    const spread = medians.length > 0 ? Math.round(((maxMs - minMs) / minMs) * 1e4) / 1e4 : null;
+    const reasons = [];
+    if (completed.length !== expectedRuns) reasons.push(`${completed.length} of ${expectedRuns} runs completed`);
+    for (const run of group) if (run.error !== undefined) reasons.push(run.error);
+    const notClean = completed.length - (labels.clean ?? 0);
+    if (notClean > 0) reasons.push(`${notClean} run(s) not clean`);
+    if (spread !== null && spread > MAX_SPREAD) {
+      reasons.push(`median spread ${(spread * 100).toFixed(1)}% exceeds ${MAX_SPREAD * 100}%`);
+    }
+    return {
+      graph: group[0].graph, device: group[0].device, runs: completed.length, labels, minMs, maxMs, spread,
+      pass: reasons.length === 0, reasons,
+    };
+  });
+}

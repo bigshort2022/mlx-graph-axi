@@ -27,7 +27,9 @@
     "skill:gen": "node scripts/gen-skill.mjs",
     "skill:check": "node scripts/gen-skill.mjs --check",
     "corpus:build": "npm run build && node scripts/corpus.mjs build",
-    "corpus:freeze": "npm run build && node scripts/corpus.mjs freeze"
+    "corpus:freeze": "npm run build && node scripts/corpus.mjs freeze",
+    "corpus:gate:correctness": "npm run build && node scripts/corpus-gate.mjs correctness",
+    "corpus:gate:repeatability": "npm run build && node scripts/corpus-gate.mjs repeatability"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

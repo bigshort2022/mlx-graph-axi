@@ -3,6 +3,7 @@ import {
   compareGraph,
   createEllipticCollector,
   float32Text,
+  repeatabilityVerdicts,
   serializeGraph,
   symmetrize,
   tuUnion,
@@ -118,5 +119,33 @@ describe("compareGraph", () => {
       { sha256: "ab", bytes: 9, error: "Graph input exceeds 8 MiB." },
       { sha256: "ab", bytes: 9, inspect },
     )).toEqual(["error: expected Graph input exceeds 8 MiB., got none"]);
+  });
+});
+
+describe("repeatabilityVerdicts", () => {
+  const run = (medianMs: number, label = "clean") => ({ graph: "g", device: "gpu", label, medianMs, p95Ms: medianMs * 2 });
+
+  it("passes five clean runs whose medians spread at most 20%", () => {
+    expect(repeatabilityVerdicts([1, 1.1, 1.2, 1.05, 1.15].map((ms) => run(ms)), 5)).toEqual([
+      { graph: "g", device: "gpu", runs: 5, labels: { clean: 5 }, minMs: 1, maxMs: 1.2, spread: 0.2, pass: true, reasons: [] },
+    ]);
+  });
+
+  it("fails a spread above 20%", () => {
+    const [verdict] = repeatabilityVerdicts([1, 1, 1, 1, 1.21].map((ms) => run(ms)), 5);
+    expect(verdict).toMatchObject({ pass: false, reasons: ["median spread 21.0% exceeds 20%"] });
+  });
+
+  it("fails, without dropping it, a run that is not clean", () => {
+    const [verdict] = repeatabilityVerdicts([run(1), run(1), run(1), run(1), run(1, "contended")], 5);
+    expect(verdict).toMatchObject({ runs: 5, labels: { clean: 4, contended: 1 }, pass: false, reasons: ["1 run(s) not clean"] });
+  });
+
+  it("fails missing runs and failed processes", () => {
+    const failed = { graph: "g", device: "gpu", error: "MLX bench: worker timed out" };
+    const [verdict] = repeatabilityVerdicts([run(1), run(1), run(1), failed], 5);
+    expect(verdict).toMatchObject({
+      runs: 3, pass: false, reasons: ["3 of 5 runs completed", "MLX bench: worker timed out"],
+    });
   });
 });

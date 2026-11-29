@@ -37,7 +37,7 @@ Expected exclusions are part of the corpus, not omissions: the directed Elliptic
 These gates decide whether bench results on a Mac can support a decision. Both run only on macOS arm64 with the locked runtime, over every benchmark-eligible corpus graph, on CPU and on GPU.
 
 - **Correctness:** the warm GCN forward used by `bench` matches an independent float64 reference (the symmetric-normalized GCN with self-loops, computed directly from the edge list and the layer's weights) within `rtol = 1e-4` and an absolute tolerance of `1e-5` times the reference's largest magnitude.
-- **Repeatability:** five separate `bench --coordinate --steps 30` processes per graph and device. Every run must be labelled `clean` (CPU: admitted `clean` before the run). The five medians must agree within 20%: `(max − min) / min ≤ 0.20`. A run that is not `clean` fails the gate rather than being dropped, so contention is reported, not hidden.
+- **Repeatability:** five separate `bench --coordinate --steps 30` processes per graph and device. Every run must be labelled `clean` (CPU: admitted `clean` before the run). The five medians must agree within 20%: `(max − min) / min ≤ 0.20`. A run that is not `clean` fails the gate rather than being dropped, so contention is reported, not hidden. The gate starts only when `gpu-axi admit` reports `clean`; otherwise it exits 1 before any run and names the other GPU user, because a busy machine can only fail the gate, slowly.
 
 The gate reports every run (graph, device, label, median, p95) and each graph's spread, not just pass or fail.
 
