@@ -25,6 +25,14 @@ mlx-graph-axi bench --fixture --device gpu --steps 5 --json
 mlx-graph-axi bench --fixture --device cpu --steps 5 --json
 ```
 
+To label a GPU timing with the contention of the run on a shared Mac, put `gpu-axi` on `PATH` (it needs Node 22.13 or newer and `ram-axi`), or set `MLX_GRAPH_AXI_GPU_AXI` to its executable, and add `--coordinate` (contract: [GPU coordination](specs/commands.md#gpu-coordination-bench---coordinate)):
+
+```sh
+mlx-graph-axi bench --fixture --device gpu --steps 5 --coordinate --wait 60 --json
+```
+
+The result gains `gpuLease` (`label`: `clean`, `contended`, or `unknown`, plus the lease summary). A declined lease exits 1 with gpu-axi's `code`; the benchmark never runs uncoordinated.
+
 Use `inspect graph.json --json` before benchmarking your own file. See [Graph input v1](specs/graph-input.md) for the input format and [command contract](specs/commands.md) for the timing boundaries and provenance. `--json` emits a single object in place of TOON. CPU uses gather/scatter; GPU uses the upstream fused auto configuration. Treat these as distinct workload configurations.
 
 ## Install the skill
