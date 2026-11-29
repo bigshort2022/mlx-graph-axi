@@ -6,9 +6,12 @@ Standard library only: it must import without MLX.
 import json
 import re
 import subprocess
+import time
 
 LABELS = ("clean", "contended", "unknown")
 LEASE_MAX_SECONDS = 30
+# A lease window under ~100 ms is labelled contended by counter mismatch at its edges alone (specs/commands.md).
+LEASE_MIN_SECONDS = 0.3
 _CODE = re.compile(r"[A-Z][A-Z0-9_]*")
 
 
@@ -100,8 +103,9 @@ def lease_summary(granted, released):
 
 
 def leased(gpu_axi, pid, purpose, wait, run):
-    """Claim for pid, call run() inside the lease, release, and return (run() result, lease summary)."""
+    """Claim for pid, call run() inside the lease, hold it LEASE_MIN_SECONDS, release, and return (result, summary)."""
     granted = claim(gpu_axi, pid, purpose, wait)
+    granted_at = time.monotonic()
     try:
         result = run()
     except BaseException:
@@ -110,6 +114,7 @@ def leased(gpu_axi, pid, purpose, wait, run):
         except CoordinationError:
             pass  # Report the benchmark error; gpu-axi reaps the lease when this process exits.
         raise
+    time.sleep(max(0.0, LEASE_MIN_SECONDS - (time.monotonic() - granted_at)))
     return result, lease_summary(granted, release(gpu_axi, granted["lease"]))
 
 

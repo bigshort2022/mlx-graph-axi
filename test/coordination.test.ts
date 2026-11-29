@@ -41,6 +41,17 @@ describe.skipIf(process.platform === "win32")("gpu-axi coordination in the worke
     expect(out.result.gpuLease).toEqual(LEASE_SUMMARY);
   });
 
+  it("holds the lease at least 300 ms after the grant when the run returns at once", () => {
+    const out = drive(fakeGpuAxi(tempDir()).path, "lease");
+    expect(out.ok).toBe(true);
+    expect(out.holdSeconds).toBeGreaterThanOrEqual(0.3);
+  });
+
+  it("releases at once after a benchmark error", () => {
+    const out = drive(fakeGpuAxi(tempDir()).path, "raise");
+    expect(out.holdSeconds).toBeLessThan(0.1);
+  });
+
   it("releases before reporting a benchmark error", () => {
     const fake = fakeGpuAxi(tempDir());
     expect(drive(fake.path, "raise")).toMatchObject({ ok: false, error: "benchmark failed", ran: ["run"] });
