@@ -51,3 +51,4 @@ Root cause behind this plan: the ~1 ms / 2 ms steps in GPU per-pass timings come
 - Kept by the user: the 20% bound.
 - Done: the 300 ms minimum lease window (plan `lease-window-and-outliers`). GPU now passes 42 of 50 and CPU 39 of 50. The remaining failures are attributed to CPU interference from co-running jobs, which `gpu-axi` cannot label. The next step is the user's decision recorded in that plan.
 - Done: `bench` reports `hostCpu` (plan `host-cpu-conditions`). A gate rerun under a load average of 11 passed CPU 7 of 50 and GPU 11 of 50, and clock×IPC drops track the slow runs (CPU r = 0.90, GPU r = 0.84). The next step is the gate-policy decision recorded in that plan.
+- Done: host CPU band (plan `gate-host-cpu-band`). Under a load average of 13–17, CPU passes 49 of 50 (the only failure is one `contended` run) and GPU 27 of 50, because the 10% IPC band rejects GPU runs that were not slow. The next step is the GPU-criterion decision recorded in that plan.
