@@ -1,4 +1,5 @@
 import json
+import os
 import platform
 import statistics
 import sys
@@ -6,8 +7,10 @@ import time
 from contextlib import contextmanager, redirect_stdout
 from importlib.metadata import version as package_version
 
+import coordination
 
-VERSION = 1
+
+VERSION = 2
 SEED = 7
 WARMUPS = 5
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
@@ -83,9 +86,7 @@ def gcn_device(device):
         yield "fused-auto" if gpu else "gather-scatter"
 
 
-def benchmark(mx, graph, device, steps, runtime):
-    if not runtime[device]:
-        raise RuntimeError(f"{'GPU (Metal)' if device == 'gpu' else 'CPU'} unavailable; no device fallback")
+def measure(mx, graph, device, steps):
     with gcn_device(device) as aggregation:
         layer, edges, features = prepare_gcn(graph)
         for _ in range(WARMUPS):
@@ -96,6 +97,24 @@ def benchmark(mx, graph, device, steps, runtime):
             start_ns = time.perf_counter_ns()
             mx.eval(forward_gcn(layer, edges, features))
             elapsed_ns.append(time.perf_counter_ns() - start_ns)
+    return aggregation, elapsed_ns
+
+
+def benchmark(mx, graph, device, steps, runtime, coordinate):
+    if not runtime[device]:
+        raise RuntimeError(f"{'GPU (Metal)' if device == 'gpu' else 'CPU'} unavailable; no device fallback")
+    extra = {}
+    if coordinate is None:
+        aggregation, elapsed_ns = measure(mx, graph, device, steps)
+    elif device == "gpu":
+        # This process submits the GPU work, so it is the lease holder (gpu-axi design 8.3, 13.2).
+        (aggregation, elapsed_ns), lease = coordination.leased(
+            coordinate["gpuAxi"], os.getpid(), coordinate["purpose"], coordinate["wait"],
+            lambda: measure(mx, graph, device, steps))
+        extra["gpuLease"] = lease
+    else:
+        extra["gpuAdmission"] = coordination.admission(coordinate["gpuAxi"])
+        aggregation, elapsed_ns = measure(mx, graph, device, steps)
 
     elapsed_ns.sort()
     p95_index = (95 * steps + 99) // 100 - 1
@@ -107,7 +126,19 @@ def benchmark(mx, graph, device, steps, runtime):
         "p95Ms": elapsed_ns[p95_index] / 1_000_000,
         "samples": steps,
         "seed": SEED,
+        **extra,
     }
+
+
+def coordination_request(value, device):
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or not isinstance(value.get("gpuAxi"), str) or not value["gpuAxi"]
+            or not isinstance(value.get("purpose"), str) or not 1 <= len(value["purpose"]) <= 500
+            or type(value.get("wait")) is not int or not 0 <= value["wait"] <= 600
+            or (device == "cpu" and value["wait"] != 0)):
+        raise ValueError("coordinate requires gpuAxi, purpose (1–500 characters), and wait (0–600; 0 for cpu)")
+    return value
 
 
 def execute(request):
@@ -134,7 +165,7 @@ def execute(request):
         raise ValueError("benchmark requires device cpu or gpu and 1–100 steps")
     if not isinstance(graph, dict) or type(graph.get("schema_version")) is not int or graph["schema_version"] != 1:
         raise ValueError("benchmark requires a graph with schema_version 1")
-    return benchmark(mx, graph, device, steps, runtime)
+    return benchmark(mx, graph, device, steps, runtime, coordination_request(request.get("coordinate"), device))
 
 
 def main():
@@ -145,6 +176,8 @@ def main():
         with redirect_stdout(sys.stderr):
             result = execute(json.loads(payload.decode("utf-8")))
         response = {"version": VERSION, "ok": True, "result": result}
+    except coordination.CoordinationError as error:
+        response = {"version": VERSION, "ok": False, "error": str(error), "code": error.code, "suggestion": error.suggestion}
     except Exception as error:
         response = {"version": VERSION, "ok": False, "error": f"{type(error).__name__}: {error}"}
     print(json.dumps(response, allow_nan=False))
