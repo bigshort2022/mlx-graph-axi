@@ -150,7 +150,7 @@ export function compareGraph(expected, actual) {
 
 /** Largest allowed (max − min) / min of a graph's in-band per-process medians (specs/corpus.md). */
 export const MAX_SPREAD = 0.2;
-/** A run is in band when its host clock and IPC are each at least this fraction of its group's best. */
+/** A run is in band when its host clock (and, on CPU, its IPC) is at least this fraction of its group's best. */
 export const HOST_CPU_BAND = 0.9;
 /** In-band runs a graph needs before its spread is judged. */
 export const MIN_JUDGED = 3;
@@ -166,8 +166,9 @@ function byGraphAndDevice(runs) {
 }
 
 /**
- * Copies of runs with `inBand`: a completed run whose hostCpuGhz and hostCpuIpc are each within
+ * Copies of runs with `inBand`: a completed run whose hostCpuGhz (and, for CPU runs, hostCpuIpc) is within
  * HOST_CPU_BAND of the best completed run of the same graph and device. Unmeasured values are out of band.
+ * GPU runs ignore IPC: on the GPU path it varies ~1.25x between runs without changing speed (specs/corpus.md).
  */
 export function withHostCpuBand(runs) {
   const marked = new Map();
@@ -176,8 +177,9 @@ export function withHostCpuBand(runs) {
     const bestGhz = Math.max(...completed.map((run) => run.hostCpuGhz ?? 0));
     const bestIpc = Math.max(...completed.map((run) => run.hostCpuIpc ?? 0));
     for (const run of group) {
-      marked.set(run, run.error === undefined && run.hostCpuGhz != null && run.hostCpuIpc != null &&
-        run.hostCpuGhz >= HOST_CPU_BAND * bestGhz && run.hostCpuIpc >= HOST_CPU_BAND * bestIpc);
+      const clockInBand = run.hostCpuGhz != null && run.hostCpuGhz >= HOST_CPU_BAND * bestGhz;
+      const ipcInBand = run.device === "gpu" || (run.hostCpuIpc != null && run.hostCpuIpc >= HOST_CPU_BAND * bestIpc);
+      marked.set(run, run.error === undefined && clockInBand && ipcInBand);
     }
   }
   return runs.map((run) => ({ ...run, inBand: marked.get(run) }));

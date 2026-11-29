@@ -123,8 +123,8 @@ describe("compareGraph", () => {
 });
 
 describe("repeatabilityVerdicts", () => {
-  const run = (medianMs: number, label = "clean", hostCpuGhz: number | null = 3.8, hostCpuIpc: number | null = 6) =>
-    ({ graph: "g", device: "gpu", label, medianMs, p95Ms: medianMs * 2, hostCpuGhz, hostCpuIpc });
+  const run = (medianMs: number, label = "clean", hostCpuGhz: number | null = 3.8, hostCpuIpc: number | null = 6, device = "gpu") =>
+    ({ graph: "g", device, label, medianMs, p95Ms: medianMs * 2, hostCpuGhz, hostCpuIpc });
 
   it("passes five clean, in-band runs whose medians spread at most 20%", () => {
     expect(repeatabilityVerdicts([1, 1.1, 1.2, 1.05, 1.15].map((ms) => run(ms)), 5)).toEqual([
@@ -135,9 +135,20 @@ describe("repeatabilityVerdicts", () => {
     ]);
   });
 
-  it("does not judge a slow run whose clock or IPC fell more than 10% below the graph's best", () => {
-    const runs = [run(1), run(1.05), run(1.1), run(1.6, "clean", 3.3, 6), run(1.5, "clean", 3.8, 5.3)];
+  it("does not judge a slow CPU run whose clock or IPC fell more than 10% below the graph's best", () => {
+    const cpu = (ms: number, ghz = 3.8, ipc = 6) => run(ms, "clean", ghz, ipc, "cpu");
+    const runs = [cpu(1), cpu(1.05), cpu(1.1), cpu(1.6, 3.3), cpu(1.5, 3.8, 5.3)];
     expect(repeatabilityVerdicts(runs, 5)[0]).toMatchObject({ judged: 3, outOfBand: 2, maxMs: 1.1, pass: true });
+  });
+
+  it("judges a GPU run on clock only, so low host IPC alone keeps it in band", () => {
+    const runs = [run(1), run(1), run(1), run(1), run(1.1, "clean", 3.8, 3.0)];
+    expect(repeatabilityVerdicts(runs, 5)[0]).toMatchObject({ judged: 5, outOfBand: 0 });
+  });
+
+  it("still judges a GPU run out of band when its clock fell more than 10%", () => {
+    const runs = [run(1), run(1), run(1), run(1), run(1.9, "clean", 3.3, 6)];
+    expect(repeatabilityVerdicts(runs, 5)[0]).toMatchObject({ judged: 4, outOfBand: 1, maxMs: 1 });
   });
 
   it("treats an unmeasured host CPU as out of band", () => {
