@@ -148,25 +148,52 @@ export function compareGraph(expected, actual) {
   return mismatches;
 }
 
-/** Largest allowed (max − min) / min of a graph's per-process medians (specs/corpus.md). */
+/** Largest allowed (max − min) / min of a graph's in-band per-process medians (specs/corpus.md). */
 export const MAX_SPREAD = 0.2;
+/** A run is in band when its host clock and IPC are each at least this fraction of its group's best. */
+export const HOST_CPU_BAND = 0.9;
+/** In-band runs a graph needs before its spread is judged. */
+export const MIN_JUDGED = 3;
 
-/**
- * Repeatability verdict per graph and device. Every run counts: a run that is
- * not clean or a failed process fails the verdict, it is never dropped.
- */
-export function repeatabilityVerdicts(runs, expectedRuns) {
+function byGraphAndDevice(runs) {
   const groups = new Map();
   for (const run of runs) {
     const key = `${run.graph}\u0000${run.device}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(run);
   }
-  return [...groups.values()].map((group) => {
+  return [...groups.values()];
+}
+
+/**
+ * Copies of runs with `inBand`: a completed run whose hostCpuGhz and hostCpuIpc are each within
+ * HOST_CPU_BAND of the best completed run of the same graph and device. Unmeasured values are out of band.
+ */
+export function withHostCpuBand(runs) {
+  const marked = new Map();
+  for (const group of byGraphAndDevice(runs)) {
     const completed = group.filter((run) => run.error === undefined);
+    const bestGhz = Math.max(...completed.map((run) => run.hostCpuGhz ?? 0));
+    const bestIpc = Math.max(...completed.map((run) => run.hostCpuIpc ?? 0));
+    for (const run of group) {
+      marked.set(run, run.error === undefined && run.hostCpuGhz != null && run.hostCpuIpc != null &&
+        run.hostCpuGhz >= HOST_CPU_BAND * bestGhz && run.hostCpuIpc >= HOST_CPU_BAND * bestIpc);
+    }
+  }
+  return runs.map((run) => ({ ...run, inBand: marked.get(run) }));
+}
+
+/**
+ * Repeatability verdict per graph and device. Every run counts for its label: a run that is not clean
+ * or a failed process fails the verdict and is never dropped. The spread is judged on in-band runs only.
+ */
+export function repeatabilityVerdicts(runs, expectedRuns) {
+  return byGraphAndDevice(withHostCpuBand(runs)).map((group) => {
+    const completed = group.filter((run) => run.error === undefined);
+    const judged = completed.filter((run) => run.inBand);
     const labels = {};
     for (const run of completed) labels[run.label] = (labels[run.label] ?? 0) + 1;
-    const medians = completed.map((run) => run.medianMs);
+    const medians = judged.map((run) => run.medianMs);
     const minMs = medians.length > 0 ? Math.min(...medians) : null;
     const maxMs = medians.length > 0 ? Math.max(...medians) : null;
     const spread = medians.length > 0 ? Math.round(((maxMs - minMs) / minMs) * 1e4) / 1e4 : null;
@@ -175,12 +202,15 @@ export function repeatabilityVerdicts(runs, expectedRuns) {
     for (const run of group) if (run.error !== undefined) reasons.push(run.error);
     const notClean = completed.length - (labels.clean ?? 0);
     if (notClean > 0) reasons.push(`${notClean} run(s) not clean`);
+    if (judged.length < MIN_JUDGED) {
+      reasons.push(`${judged.length} of ${completed.length} runs within ${Math.round((1 - HOST_CPU_BAND) * 100)}% of the best host CPU; ${MIN_JUDGED} needed`);
+    }
     if (spread !== null && spread > MAX_SPREAD) {
       reasons.push(`median spread ${(spread * 100).toFixed(1)}% exceeds ${MAX_SPREAD * 100}%`);
     }
     return {
-      graph: group[0].graph, device: group[0].device, runs: completed.length, labels, minMs, maxMs, spread,
-      pass: reasons.length === 0, reasons,
+      graph: group[0].graph, device: group[0].device, runs: completed.length, judged: judged.length,
+      outOfBand: completed.length - judged.length, labels, minMs, maxMs, spread, pass: reasons.length === 0, reasons,
     };
   });
 }

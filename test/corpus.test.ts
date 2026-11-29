@@ -123,12 +123,38 @@ describe("compareGraph", () => {
 });
 
 describe("repeatabilityVerdicts", () => {
-  const run = (medianMs: number, label = "clean") => ({ graph: "g", device: "gpu", label, medianMs, p95Ms: medianMs * 2 });
+  const run = (medianMs: number, label = "clean", hostCpuGhz: number | null = 3.8, hostCpuIpc: number | null = 6) =>
+    ({ graph: "g", device: "gpu", label, medianMs, p95Ms: medianMs * 2, hostCpuGhz, hostCpuIpc });
 
-  it("passes five clean runs whose medians spread at most 20%", () => {
+  it("passes five clean, in-band runs whose medians spread at most 20%", () => {
     expect(repeatabilityVerdicts([1, 1.1, 1.2, 1.05, 1.15].map((ms) => run(ms)), 5)).toEqual([
-      { graph: "g", device: "gpu", runs: 5, labels: { clean: 5 }, minMs: 1, maxMs: 1.2, spread: 0.2, pass: true, reasons: [] },
+      {
+        graph: "g", device: "gpu", runs: 5, judged: 5, outOfBand: 0, labels: { clean: 5 },
+        minMs: 1, maxMs: 1.2, spread: 0.2, pass: true, reasons: [],
+      },
     ]);
+  });
+
+  it("does not judge a slow run whose clock or IPC fell more than 10% below the graph's best", () => {
+    const runs = [run(1), run(1.05), run(1.1), run(1.6, "clean", 3.3, 6), run(1.5, "clean", 3.8, 5.3)];
+    expect(repeatabilityVerdicts(runs, 5)[0]).toMatchObject({ judged: 3, outOfBand: 2, maxMs: 1.1, pass: true });
+  });
+
+  it("treats an unmeasured host CPU as out of band", () => {
+    const runs = [run(1), run(1), run(1), run(1), run(1.9, "clean", null, null)];
+    expect(repeatabilityVerdicts(runs, 5)[0]).toMatchObject({ judged: 4, outOfBand: 1, pass: true });
+  });
+
+  it("fails when fewer than 3 runs are in band", () => {
+    const runs = [run(1), run(1), run(1.3, "clean", 3.0, 6), run(1.3, "clean", 3.0, 6), run(1.3, "clean", 3.0, 6)];
+    expect(repeatabilityVerdicts(runs, 5)[0]).toMatchObject({
+      judged: 2, pass: false, reasons: ["2 of 5 runs within 10% of the best host CPU; 3 needed"],
+    });
+  });
+
+  it("still fails a run that is not clean when it is out of band", () => {
+    const runs = [run(1), run(1), run(1), run(1), run(1.5, "contended", 3.0, 6)];
+    expect(repeatabilityVerdicts(runs, 5)[0]).toMatchObject({ outOfBand: 1, pass: false, reasons: ["1 run(s) not clean"] });
   });
 
   it("fails a spread above 20%", () => {

@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { repeatabilityVerdicts } from "./corpus/lib.mjs";
+import { repeatabilityVerdicts, withHostCpuBand } from "./corpus/lib.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNS = 5;
@@ -121,17 +121,18 @@ const verdicts = repeatabilityVerdicts(runs, RUNS);
 const reportDir = join(root, ".corpus", "gate");
 await mkdir(reportDir, { recursive: true });
 const reportPath = join(reportDir, `repeatability-${started.toISOString().replaceAll(":", "-")}.json`);
-await writeFile(reportPath, `${JSON.stringify({ started: started.toISOString(), steps: STEPS, runs, verdicts }, null, 1)}\n`);
+await writeFile(reportPath, `${JSON.stringify({ started: started.toISOString(), steps: STEPS, runs: withHostCpuBand(runs), verdicts }, null, 1)}\n`);
 
 for (const verdict of verdicts.filter((v) => !v.pass)) {
   console.log(`fail: ${verdict.graph} ${verdict.device}: ${verdict.reasons.join("; ")} ` +
-    `(medians ${verdict.minMs?.toFixed(3)}–${verdict.maxMs?.toFixed(3)} ms)`);
+    `(${verdict.judged} judged, ${verdict.outOfBand} out of band; in-band medians ${verdict.minMs?.toFixed(3)}–${verdict.maxMs?.toFixed(3)} ms)`);
 }
 for (const device of DEVICES) {
   const mine = verdicts.filter((v) => v.device === device);
   const spreads = mine.map((v) => v.spread).filter((s) => s !== null).sort((a, b) => a - b);
   console.log(`repeatability ${device}: ${mine.filter((v) => v.pass).length}/${mine.length} graphs pass; ` +
-    `spread median ${(100 * spreads[Math.floor(spreads.length / 2)]).toFixed(1)}%, max ${(100 * spreads.at(-1)).toFixed(1)}%`);
+    `${mine.reduce((n, v) => n + v.judged, 0)} runs judged, ${mine.reduce((n, v) => n + v.outOfBand, 0)} out of band; ` +
+    `in-band spread median ${(100 * spreads[Math.floor(spreads.length / 2)]).toFixed(1)}%, max ${(100 * spreads.at(-1)).toFixed(1)}%`);
 }
 console.log(`report: ${reportPath}`);
 process.exit(verdicts.every((v) => v.pass) ? 0 : 1);
