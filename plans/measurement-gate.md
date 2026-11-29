@@ -49,3 +49,4 @@ Root cause behind this plan: the ~1 ms / 2 ms steps in GPU per-pass timings come
 - Done: the gate ran on a quiet Mac with the display asleep.
 - Done: GPU lease placement moved after the warm-ups (plan `claim-after-warmups`). The rerun still fails. Its follow-ups are the lease window length (a decision) and timing outliers that contention and clock speed do not explain.
 - Kept by the user: the 20% bound.
+- Done: the 300 ms minimum lease window (plan `lease-window-and-outliers`). GPU now passes 42 of 50 and CPU 39 of 50. The remaining failures are attributed to CPU interference from co-running jobs, which `gpu-axi` cannot label. The next step is the user's decision recorded in that plan.

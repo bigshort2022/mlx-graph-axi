@@ -26,7 +26,6 @@ Hold the `bench --coordinate --device gpu` lease for at least 300 ms. Find the c
 
 ## Validation
 
-- [ ] The window test fails before the change and passes after it.
 - [x] The window test fails before the change and passes after it.
 - [x] `npm test`, `npm run test:mlx`, and `npm run skill:check` pass.
 - [x] The outlier cause is identified with counter evidence, or the investigation is recorded with what was ruled out.
