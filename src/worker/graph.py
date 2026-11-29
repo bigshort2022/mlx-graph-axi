@@ -86,35 +86,43 @@ def gcn_device(device):
         yield "fused-auto" if gpu else "gather-scatter"
 
 
-def measure(mx, graph, device, steps):
+def measure(mx, graph, device, steps, timed_region=lambda run: (run(), {})):
+    """Prepares and warms up, then runs the timed passes through timed_region (a gpu-axi lease when coordinated)."""
     with gcn_device(device) as aggregation:
         layer, edges, features = prepare_gcn(graph)
         for _ in range(WARMUPS):
             mx.eval(forward_gcn(layer, edges, features))
 
-        elapsed_ns = []
-        for _ in range(steps):
-            start_ns = time.perf_counter_ns()
-            mx.eval(forward_gcn(layer, edges, features))
-            elapsed_ns.append(time.perf_counter_ns() - start_ns)
-    return aggregation, elapsed_ns
+        def timed():
+            elapsed_ns = []
+            for _ in range(steps):
+                start_ns = time.perf_counter_ns()
+                mx.eval(forward_gcn(layer, edges, features))
+                elapsed_ns.append(time.perf_counter_ns() - start_ns)
+            return elapsed_ns
+
+        elapsed_ns, extra = timed_region(timed)
+    return aggregation, elapsed_ns, extra
 
 
 def benchmark(mx, graph, device, steps, runtime, coordinate):
     if not runtime[device]:
         raise RuntimeError(f"{'GPU (Metal)' if device == 'gpu' else 'CPU'} unavailable; no device fallback")
-    extra = {}
     if coordinate is None:
-        aggregation, elapsed_ns = measure(mx, graph, device, steps)
+        aggregation, elapsed_ns, extra = measure(mx, graph, device, steps)
     elif device == "gpu":
-        # This process submits the GPU work, so it is the lease holder (gpu-axi design 8.3, 13.2).
-        (aggregation, elapsed_ns), lease = coordination.leased(
-            coordinate["gpuAxi"], os.getpid(), coordinate["purpose"], coordinate["wait"],
-            lambda: measure(mx, graph, device, steps))
-        extra["gpuLease"] = lease
+        # This process submits the GPU work, so it is the lease holder (gpu-axi design 8.3, 13.2). The claim
+        # follows the warm-ups: their first kernel uses show as unattributed GPU time inside a lease.
+        def leased(run):
+            elapsed_ns, lease = coordination.leased(
+                coordinate["gpuAxi"], os.getpid(), coordinate["purpose"], coordinate["wait"], run)
+            return elapsed_ns, {"gpuLease": lease}
+
+        aggregation, elapsed_ns, extra = measure(mx, graph, device, steps, leased)
     else:
-        extra["gpuAdmission"] = coordination.admission(coordinate["gpuAxi"])
-        aggregation, elapsed_ns = measure(mx, graph, device, steps)
+        admission = coordination.admission(coordinate["gpuAxi"])
+        aggregation, elapsed_ns, _ = measure(mx, graph, device, steps)
+        extra = {"gpuAdmission": admission}
 
     elapsed_ns.sort()
     p95_index = (95 * steps + 99) // 100 - 1

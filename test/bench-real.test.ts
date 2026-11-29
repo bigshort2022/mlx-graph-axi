@@ -9,8 +9,24 @@ import { fakeGpuAxi, GRANTED } from "./coordination-fixtures.js";
 const bin = fileURLToPath(new URL("../bin/mlx-graph-axi.js", import.meta.url));
 const oracle = fileURLToPath(new URL("./gcn_oracle.py", import.meta.url));
 const worker = fileURLToPath(new URL("../dist/worker", import.meta.url));
+const orderDriver = fileURLToPath(new URL("./claim_order_driver.py", import.meta.url));
+const python = process.env.MLX_GRAPH_AXI_PYTHON ?? fileURLToPath(new URL("../.venv/bin/python", import.meta.url));
 
 describe.skipIf(process.env.MLX_GRAPH_AXI_REAL !== "1")("native MLX GCN benchmark", () => {
+  it("claims the GPU lease after the warm-ups and releases it after the timed passes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mlx graph claim order "));
+    try {
+      const fake = fakeGpuAxi(dir);
+      const result = spawnSync(python, [orderDriver, worker, fake.path, "3"], { encoding: "utf8", timeout: 35_000 });
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      const out = JSON.parse(result.stdout);
+      expect(out).toMatchObject({ label: "clean", samples: 3 });
+      expect(out.events).toEqual([...Array(5).fill("forward"), "claim", ...Array(3).fill("forward"), "release"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 70_000);
+
   it.each(["cpu", "gpu"] as const)("runs the bin and matches a dense oracle on %s", (device) => {
     const result = spawnSync(process.execPath, [bin, "bench", "--fixture", "--device", device, "--steps", "3", "--json"], {
       encoding: "utf8",
