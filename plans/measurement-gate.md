@@ -47,5 +47,5 @@ Root cause behind this plan: the ~1 ms / 2 ms steps in GPU per-pass timings come
 ## Follow-ups
 
 - Done: the gate ran on a quiet Mac with the display asleep.
-- Decision, needs the user: GPU lease placement. Either amend the consumer contract to claim after the warm-ups (`specs/commands.md` here plus gpu-axi design §13.2), or fix the attribution of a holder's first-use GPU work upstream in gpu-axi.
-- Decision, needs the user: the 20% bound. On timing alone, 6 CPU and 2 GPU graphs exceed it, with a worst case of 28%.
+- Done: GPU lease placement moved after the warm-ups (plan `claim-after-warmups`). The rerun still fails. Its follow-ups are the lease window length (a decision) and timing outliers that contention and clock speed do not explain.
+- Kept by the user: the 20% bound.
