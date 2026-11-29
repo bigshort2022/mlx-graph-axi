@@ -7,6 +7,7 @@
 - `gpu-axi` is an optional external executable, used only by `bench --coordinate`. The CLI resolves its path (`MLX_GRAPH_AXI_GPU_AXI`, then `PATH`) and passes it in the worker request. The worker, the process that submits the GPU work, runs `gpu-axi` as its own direct child with its own PID as the lease holder, captures that child's stdout and stderr, and never terminates it; `gpu-axi` bounds its own run. When the deadline ends the worker, `gpu-axi` ends the orphaned lease or waiting ticket as `holder-exited` at its next registry transaction. `mlx-graph-axi` never writes the `gpu-axi` registry or state directly.
 - Resolve Python from `--python`, `MLX_GRAPH_AXI_PYTHON`, then the package or current project `.venv`. Explicit invalid selections fail without fallback. No programmatic dependency installation, PATH mutation, or device substitution.
 - The committed skill is generated from CLI metadata plus routing guidance. The package ships the CLI, fixture, worker, and skill; it requires no sibling checkout.
+- Development tooling under `scripts/` (skill generation and the [pilot corpus](corpus.md) build and gates) is not shipped in the package. Only that tooling downloads data, into the git-ignored `.corpus/` directory; the CLI never does.
 
 ## Principles
 
