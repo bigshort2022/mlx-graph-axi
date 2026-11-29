@@ -1,6 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { fakeGpuAxi, GRANTED } from "./coordination-fixtures.js";
 
 const bin = fileURLToPath(new URL("../bin/mlx-graph-axi.js", import.meta.url));
 const oracle = fileURLToPath(new URL("./gcn_oracle.py", import.meta.url));
@@ -31,5 +35,34 @@ describe.skipIf(process.env.MLX_GRAPH_AXI_REAL !== "1")("native MLX GCN benchmar
     const check = spawnSync(report.runtime.pythonPath, [oracle, worker, device], { encoding: "utf8", timeout: 30_000 });
     expect(check.error).toBeUndefined();
     expect(check.status, check.stderr || check.stdout).toBe(0);
+  }, 70_000);
+
+  it.each(["cpu", "gpu"] as const)("coordinates %s through a fake gpu-axi from the worker process", (device) => {
+    const dir = mkdtempSync(join(tmpdir(), "mlx graph coordinate "));
+    try {
+      const fake = fakeGpuAxi(dir);
+      const result = spawnSync(process.execPath, [bin, "bench", "--fixture", "--device", device, "--steps", "3", "--coordinate", "--json"], {
+        encoding: "utf8",
+        timeout: 55_000,
+        env: { ...process.env, MLX_GRAPH_AXI_GPU_AXI: fake.path },
+      });
+      expect(result.status, result.stdout || result.stderr).toBe(0);
+      const report = JSON.parse(result.stdout);
+      const calls = readFileSync(fake.log, "utf8").trim().split("\n");
+      if (device === "gpu") {
+        expect(report.gpuLease).toMatchObject({ id: GRANTED.lease, label: "clean" });
+        expect(calls.map((line) => line.split(" ").slice(1, 3).join(" "))).toEqual(["lease claim", "lease release"]);
+        // The fake exits 3 unless --pid is its parent, so the claim came from the worker with the worker's own PID.
+        const [parent, , , , pid] = calls[0]!.split(" ");
+        expect(pid).toBe(parent);
+        expect(Number(pid)).not.toBe(result.pid);
+      } else {
+        expect(report.gpuAdmission).toMatchObject({ label: "clean", admitted: true });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatch(/^\d+ admit --json$/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 70_000);
 });
