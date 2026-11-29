@@ -50,3 +50,4 @@ Root cause behind this plan: the ~1 ms / 2 ms steps in GPU per-pass timings come
 - Done: GPU lease placement moved after the warm-ups (plan `claim-after-warmups`). The rerun still fails. Its follow-ups are the lease window length (a decision) and timing outliers that contention and clock speed do not explain.
 - Kept by the user: the 20% bound.
 - Done: the 300 ms minimum lease window (plan `lease-window-and-outliers`). GPU now passes 42 of 50 and CPU 39 of 50. The remaining failures are attributed to CPU interference from co-running jobs, which `gpu-axi` cannot label. The next step is the user's decision recorded in that plan.
+- Done: `bench` reports `hostCpu` (plan `host-cpu-conditions`). A gate rerun under a load average of 11 passed CPU 7 of 50 and GPU 11 of 50, and clock×IPC drops track the slow runs (CPU r = 0.90, GPU r = 0.84). The next step is the gate-policy decision recorded in that plan.
