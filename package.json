@@ -25,7 +25,9 @@
     "test": "vitest run",
     "test:mlx": "npm run build && MLX_GRAPH_AXI_REAL=1 vitest run test/bench-real.test.ts",
     "skill:gen": "node scripts/gen-skill.mjs",
-    "skill:check": "node scripts/gen-skill.mjs --check"
+    "skill:check": "node scripts/gen-skill.mjs --check",
+    "corpus:build": "npm run build && node scripts/corpus.mjs build",
+    "corpus:freeze": "npm run build && node scripts/corpus.mjs freeze"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
