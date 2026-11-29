@@ -6,10 +6,13 @@ import { truncate } from "./truncate.js";
 export class AxiError extends Error {
   exitCode = 1;
   suggestion?: string;
+  /** Stable machine-readable code (for example gpu-axi's GPU_CONTENDED). */
+  code?: string;
 
-  constructor(message: string, suggestion?: string) {
+  constructor(message: string, suggestion?: string, code?: string) {
     super(message);
     this.suggestion = suggestion;
+    this.code = code;
   }
 }
 
@@ -24,6 +27,7 @@ export function errorData(err: AxiError, full: boolean) {
   const detail = truncate(err.message, full ? Infinity : 800);
   return {
     error: detail.truncated ? `${detail.text} … (${detail.totalChars} chars total; use --full)` : detail.text,
+    ...(err.code === undefined ? {} : { code: err.code }),
     suggestion: err.suggestion ?? "see --help for accepted inputs and usage",
   };
 }

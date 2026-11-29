@@ -19,6 +19,35 @@ export type Runtime = {
 
 type Device = "cpu" | "gpu";
 
+export type ContentionLabel = "clean" | "contended" | "unknown";
+export type OtherGpuUser = { pid: number; process: string; port: number | null; gpuPct: number | null; gpuMs: number | null };
+/** Lease-window summary from gpu-axi release, plus the claim's admission and calibration (specs/commands.md). */
+export type GpuLease = {
+  id: string;
+  label: ContentionLabel;
+  reasons: string[];
+  durationMs: number | null;
+  ownGpuMs: number | null;
+  otherGpuMs: number | null;
+  otherGpuPct: number | null;
+  deviceActivePct: number | null;
+  meanMHz: number | null;
+  topOther: OtherGpuUser[];
+  exitedPids: number[];
+  endReason: string | null;
+  admission: { label: ContentionLabel; reasons: string[]; otherGpuPct: number | null };
+  calibration: { result: string; code?: string | null } | null;
+};
+export type GpuAdmission = {
+  admitted: boolean;
+  label: ContentionLabel;
+  reasons: string[];
+  otherGpuPct: number | null;
+  topOther: OtherGpuUser[];
+  ram: string;
+  attribution: string;
+};
+
 export type Benchmark = {
   runtime: Runtime;
   usedDevice: Device;
@@ -27,17 +56,31 @@ export type Benchmark = {
   p95Ms: number;
   samples: number;
   seed: number;
+  gpuLease?: GpuLease;
+  gpuAdmission?: GpuAdmission;
 };
 
+/** What the worker needs to coordinate with gpu-axi. */
+export type Coordinate = { gpuAxi: string; wait: number; purpose: string };
+
 type ProbeRequest = { action: "probe" };
-type BenchRequest = { action: "bench"; graph: Graph; device: Device; steps: number };
+type BenchRequest = { action: "bench"; graph: Graph; device: Device; steps: number; coordinate?: Coordinate };
 type Request = ProbeRequest | BenchRequest;
 
-const version = 1;
+const version = 2;
 const worker = fileURLToPath(new URL("./graph.py", import.meta.url));
 const packagePython = fileURLToPath(new URL("../../.venv/bin/python", import.meta.url));
 const maxPipeBytes = 64 * 1024;
 const deadlineMs = 30_000;
+/** gpu-axi claim with automatic calibration (15 s helper watchdog), RAM gate, and release. */
+const coordinationBudgetMs = 20_000;
+const labels = new Set(["clean", "contended", "unknown"]);
+
+export function workerDeadlineMs(request: Request): number {
+  return request.action === "bench" && request.coordinate
+    ? deadlineMs + coordinationBudgetMs + request.coordinate.wait * 1000
+    : deadlineMs;
+}
 
 function suggestion(action: Request["action"], paths: string[]): string {
   const command = action === "probe" ? "doctor" : "bench";
@@ -72,10 +115,43 @@ function nonempty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+function stableCode(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Z][A-Z0-9_]*$/.test(value);
+}
+
+function label(value: unknown): value is ContentionLabel {
+  return typeof value === "string" && labels.has(value);
+}
+
+function codes(value: unknown): boolean {
+  return Array.isArray(value) && value.every(nonempty);
+}
+
+function rows(value: unknown): boolean {
+  return Array.isArray(value) && value.every(record);
+}
+
 function isRuntime(value: unknown): value is Runtime {
   return record(value) && typeof value.cpu === "boolean" && typeof value.gpu === "boolean" &&
     [value.pythonPath, value.pythonVersion, value.mlxVersion, value.graphVersion,
       value.clusterVersion, value.hardware, value.os].every(nonempty);
+}
+
+function isGpuLease(value: unknown): value is GpuLease {
+  return record(value) && nonempty(value.id) && label(value.label) && codes(value.reasons) && rows(value.topOther) &&
+    record(value.admission) && label(value.admission.label) && (value.calibration === null || record(value.calibration));
+}
+
+function isGpuAdmission(value: unknown): value is GpuAdmission {
+  return record(value) && typeof value.admitted === "boolean" && label(value.label) && codes(value.reasons) && rows(value.topOther);
+}
+
+/** gpuLease for coordinated GPU, gpuAdmission for coordinated CPU, neither without --coordinate. */
+function hasCoordination(value: Record<string, unknown>, request: BenchRequest): boolean {
+  if (!request.coordinate) return !("gpuLease" in value) && !("gpuAdmission" in value);
+  return request.device === "gpu"
+    ? isGpuLease(value.gpuLease) && !("gpuAdmission" in value)
+    : isGpuAdmission(value.gpuAdmission) && !("gpuLease" in value);
 }
 
 function duration(value: unknown): value is number {
@@ -86,12 +162,12 @@ function isBenchmark(value: unknown, request: BenchRequest): value is Benchmark 
   return record(value) && isRuntime(value.runtime) && value.usedDevice === request.device &&
     value.aggregation === (request.device === "cpu" ? "gather-scatter" : "fused-auto") &&
     value.runtime[request.device] && duration(value.medianMs) && duration(value.p95Ms) &&
-    value.samples === request.steps && value.seed === 7;
+    value.samples === request.steps && value.seed === 7 && hasCoordination(value, request);
 }
 
 export function runWorker(python: string, request: ProbeRequest, timeoutMs?: number): Promise<Runtime>;
 export function runWorker(python: string, request: BenchRequest, timeoutMs?: number): Promise<Benchmark>;
-export async function runWorker(python: string, request: Request, timeoutMs = deadlineMs): Promise<Runtime | Benchmark> {
+export async function runWorker(python: string, request: Request, timeoutMs = Infinity): Promise<Runtime | Benchmark> {
   const failure = (message: string) => new AxiError(`MLX ${request.action}: ${message}`, suggestion(request.action, [python]));
   let child: ChildProcessWithoutNullStreams;
   let payload: string;
@@ -105,7 +181,7 @@ export async function runWorker(python: string, request: Request, timeoutMs = de
   return new Promise((resolve, reject) => {
     let finished = false;
     let inputError: Error | undefined;
-    const timeout = Math.min(timeoutMs, deadlineMs);
+    const timeout = Math.min(timeoutMs, workerDeadlineMs(request));
     const timer = setTimeout(() => abort(`worker timed out after ${timeout} ms`), timeout);
 
     function abort(message: string) {
@@ -148,7 +224,12 @@ export async function runWorker(python: string, request: Request, timeoutMs = de
         // A worker that could not start may only have reported diagnostics to stderr.
       }
       if (record(reply) && reply.version === version && reply.ok === false && nonempty(reply.error)) {
-        fail(reply.error);
+        if (stableCode(reply.code)) {
+          // Coordination failure: keep gpu-axi's code and suggestion (specs/commands.md).
+          reject(new AxiError(reply.error, nonempty(reply.suggestion) ? reply.suggestion : suggestion(request.action, [python]), reply.code));
+        } else {
+          fail(reply.error);
+        }
       } else if (code !== 0) {
         fail(signal ? `worker terminated by ${signal}` : `worker exited with status ${code}`);
       } else if (inputError) {
@@ -171,6 +252,6 @@ export async function probeRuntime(python?: string): Promise<Runtime> {
   return runWorker(await selectPython(python, "probe"), { action: "probe" });
 }
 
-export async function benchmark(python: string | undefined, graph: Graph, device: Device, steps: number): Promise<Benchmark> {
-  return runWorker(await selectPython(python, "bench"), { action: "bench", graph, device, steps });
+export async function benchmark(python: string | undefined, graph: Graph, device: Device, steps: number, coordinate?: Coordinate): Promise<Benchmark> {
+  return runWorker(await selectPython(python, "bench"), { action: "bench", graph, device, steps, ...(coordinate ? { coordinate } : {}) });
 }

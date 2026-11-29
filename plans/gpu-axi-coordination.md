@@ -1,5 +1,5 @@
 ---
-status: planned
+status: done
 depends: [local-graph-workflow]
 specs:
   - specs/commands.md
@@ -1558,13 +1558,13 @@ Flip `status: done`, tick verified Validation boxes, fill Notes and Follow-ups, 
 ## Validation
 
 - [ ] `npm test` passes on macOS arm64 and in Linux CI, including the error-code, resolver, coordination, worker-protocol, CLI and skill tests.
-- [ ] `bench --coordinate` with an unusable `MLX_GRAPH_AXI_GPU_AXI` or no `gpu-axi` on `PATH` exits 1 with `GPU_AXI_UNAVAILABLE`, no timings, and no Python spawn (passes on Linux CI, where Python is never selected).
-- [ ] Fake `gpu-axi` tests prove: the claim carries the caller's own PID (the fake rejects any other), no `--allow-contended` or `--no-auto-calibrate`, release after the run, release on a benchmark error, and no run after a declined claim, with gpu-axi's `code` kept.
-- [ ] Declined waitable codes suggest `… --coordinate --wait 60`; other codes keep gpu-axi's suggestion.
-- [ ] Without `--coordinate`, output has no `gpuLease`, `gpuAdmission` or `code`, and `bench` does not resolve `gpu-axi`.
-- [ ] `npm run test:mlx` passes on this Mac, including coordinated CPU and GPU runs through a fake `gpu-axi` called by the real worker.
-- [ ] Real `gpu-axi` smoke (Task 8 Step 3) ends with every bench lease `released`.
-- [ ] `npm run skill:check` passes; AXI validator reports 0 failures.
+- [x] `bench --coordinate` with an unusable `MLX_GRAPH_AXI_GPU_AXI` or no `gpu-axi` on `PATH` exits 1 with `GPU_AXI_UNAVAILABLE`, no timings, and no Python spawn (passes on Linux CI, where Python is never selected).
+- [x] Fake `gpu-axi` tests prove: the claim carries the caller's own PID (the fake rejects any other), no `--allow-contended` or `--no-auto-calibrate`, release after the run, release on a benchmark error, and no run after a declined claim, with gpu-axi's `code` kept.
+- [x] Declined waitable codes suggest `… --coordinate --wait 60`; other codes keep gpu-axi's suggestion.
+- [x] Without `--coordinate`, output has no `gpuLease`, `gpuAdmission` or `code`, and `bench` does not resolve `gpu-axi`.
+- [x] `npm run test:mlx` passes on this Mac, including coordinated CPU and GPU runs through a fake `gpu-axi` called by the real worker.
+- [x] Real `gpu-axi` smoke (Task 8 Step 3) ends with every bench lease `released`.
+- [x] `npm run skill:check` passes; AXI validator reports 0 failures.
 
 ## Risks / unknowns
 
@@ -1577,8 +1577,23 @@ Flip `status: done`, tick verified Validation boxes, fill Notes and Follow-ups, 
 
 ## Notes
 
-(Populated at closeout.)
+Executed 2026-11-28 in worktree `mlx-graph-axi-coordinate` on branch `feat/gpu-axi-coordination` from `main` @ 817049d (node feature width 128 → 1,024; it touched no file this plan edits, so every plan step applied as written).
+
+Commands run and observed results:
+
+- Setup: `.venv` was absent from the worktree, so `uv sync --locked --python 3.12` created it; `import mlx.core, mlx_graphs, mlx_cluster` then worked. Baseline `npm test`: 49 passed, 3 skipped.
+- Each task's test was observed failing before its implementation, with the expected failure: Task 1 key-order assertion; Task 2 `Failed to load url ../src/worker/gpu-axi.js`; Task 3 `ModuleNotFoundError: No module named 'coordination'`; Task 4 7 failures (`workerDeadlineMs`, coordinated protocol, v2 GPU failure case); Task 5 10 failures (`unknown flag --wait` / `--coordinate`); Task 7 `to contain '--coordinate'`. Task 6 is a test-after hardware test (as the plan says) and passed first time.
+- Final `npm test`: 86 passed, 5 skipped (the 5 are MLX-gated `bench-real` cases). The plan's dry run said 85/5 on `b49dd04`; the extra test is the `skill.test.ts` case added in Task 7, which the dry-run count apparently did not include.
+- `npm run skill:check`: `skill: SKILL.md up to date`. `npx -y axi-axi validate "node bin/mlx-graph-axi.js" --dir .`: 12 pass, 0 fail, 0 warn, 4 advisory.
+- `npm run test:mlx` (Apple M4 Pro, macOS 26.4.1): 4 passed (cpu/gpu dense oracle, cpu/gpu coordinated through the fake gpu-axi).
+- Real gpu-axi smoke (Task 8 Step 3, isolated `GPU_AXI_STATE_DIR`): `exit 0`, `gpuLease.label` `clean`, `endReason` `released`, `calibration.result` `passed`, `otherGpuPct` 1.6 (WindowServer), median 0.5695 ms / p95 0.5765 ms over 5 steps. `lease list --state ended` showed the `mlx-graph-axi bench gpu sha256:72720360afe6 steps:5` lease and a `gpu-axi calibration` lease, both `released`; no active, waiting or overdue leases.
+
+Deviations: none in code or tests; all code is the plan's verbatim. Process slips during execution: a first `gpu-axi` commit captured an empty `src/worker/gpu-axi.ts` (a broken extraction) and was amended before Task 3; one extraction step briefly wrote the Task 3 files into the main checkout, where they were removed again (and that checkout's gitignored `dist/` was rebuilt from its own sources by one `npm test` run). The main checkout's tracked files were not changed.
+
+Unticked: the first Validation box, because Linux CI was not run (macOS arm64 only).
 
 ## Follow-ups
 
-(Populated at closeout.)
+- Run CI on Linux for this branch before merge to tick the first Validation box.
+- `--allow-contended` / `--no-auto-calibrate` passthrough if a deliberate contended measurement is needed (out of scope here).
+- Decide whether `--coordinate` becomes the default once gpu-axi leaves v1 (gpu-axi §13.2 item 1).

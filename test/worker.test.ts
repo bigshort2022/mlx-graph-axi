@@ -1,9 +1,10 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AxiError } from "../src/output/errors.js";
-import { benchmark, probeRuntime, runWorker } from "../src/worker/run.js";
+import { benchmark, probeRuntime, runWorker, workerDeadlineMs } from "../src/worker/run.js";
+import { LEASE_SUMMARY, RUNTIME } from "./coordination-fixtures.js";
 
 const dirs: string[] = [];
 const graph = { schema_version: 1 as const, num_nodes: 2, edge_index: [[0, 1], [1, 0]] as [number[], number[]], node_features: [[1], [2]] };
@@ -36,9 +37,9 @@ describe.skipIf(process.platform === "win32")("worker transport", () => {
 
   it.each([
     ["invalid JSON", "not-json"],
-    ["wrong protocol version", '{"version":2,"ok":true,"result":{}}'],
-    ["bad result fields", '{"version":1,"ok":true,"result":{"cpu":true}}'],
-    ["multiple payloads", '{"version":1,"ok":true,"result":{}} {}'],
+    ["wrong protocol version", '{"version":1,"ok":true,"result":{}}'],
+    ["bad result fields", '{"version":2,"ok":true,"result":{"cpu":true}}'],
+    ["multiple payloads", '{"version":2,"ok":true,"result":{}} {}'],
   ])("rejects %s on stdout", async (_, payload) => {
     const path = interpreter(`cat >/dev/null\nprintf '%s\\n' '${payload}'`);
     await expect(runWorker(path, { action: "probe" })).rejects.toThrow(/invalid.*response/i);
@@ -56,7 +57,7 @@ describe.skipIf(process.platform === "win32")("worker transport", () => {
 });
 
 it.skipIf(!native)("does not fall back from a GPU availability failure", async () => {
-  const path = interpreter(`cat >/dev/null\nprintf '%s\\n' 'Metal initialization failed' >&2\nprintf '%s\\n' '{"version":1,"ok":false,"error":"GPU unavailable"}'\nexit 1`);
+  const path = interpreter(`cat >/dev/null\nprintf '%s\\n' 'Metal initialization failed' >&2\nprintf '%s\\n' '{"version":2,"ok":false,"error":"GPU unavailable"}'\nexit 1`);
   await expect(benchmark(path, graph, "gpu", 1)).rejects.toMatchObject({
     message: expect.stringContaining("GPU unavailable"),
     suggestion: expect.stringContaining(path),
@@ -65,4 +66,44 @@ it.skipIf(!native)("does not fall back from a GPU availability failure", async (
 
 it.skipIf(native)("reports unsupported architecture before selecting Python", async () => {
   await expect(probeRuntime("/no/python")).rejects.toThrow(/macOS arm64/i);
+});
+
+const timing = { runtime: RUNTIME, usedDevice: "gpu", aggregation: "fused-auto", medianMs: 0.24, p95Ms: 0.31, samples: 1, seed: 7 };
+const coordinate = { gpuAxi: "/fake/gpu-axi", wait: 0, purpose: "mlx-graph-axi bench gpu sha256:0123456789ab steps:1" };
+const benchRequest = { action: "bench" as const, graph, device: "gpu" as const, steps: 1 };
+
+function replying(body: object, requestLog?: string) {
+  return interpreter(`${requestLog ? `cat > '${requestLog}'` : "cat >/dev/null"}\nprintf '%s\\n' '${JSON.stringify(body)}'`);
+}
+
+it("extends the deadline only for coordinated benchmarks", () => {
+  expect(workerDeadlineMs({ action: "probe" })).toBe(30_000);
+  expect(workerDeadlineMs(benchRequest)).toBe(30_000);
+  expect(workerDeadlineMs({ ...benchRequest, coordinate: { ...coordinate, wait: 60 } })).toBe(110_000);
+});
+
+describe.skipIf(process.platform === "win32")("coordinated worker protocol", () => {
+  it("sends the coordination request and accepts a lease summary", async () => {
+    const requestLog = join(tempDir(), "request.json");
+    const path = replying({ version: 2, ok: true, result: { ...timing, gpuLease: LEASE_SUMMARY } }, requestLog);
+    await expect(runWorker(path, { ...benchRequest, coordinate })).resolves.toMatchObject({ gpuLease: { label: "clean" } });
+    expect(JSON.parse(readFileSync(requestLog, "utf8"))).toMatchObject({ version: 2, action: "bench", coordinate });
+  });
+
+  it.each([
+    ["a coordinated result without gpuLease", { ...timing }, true],
+    ["an uncoordinated result with gpuLease", { ...timing, gpuLease: LEASE_SUMMARY }, false],
+    ["a lease with an unknown label", { ...timing, gpuLease: { ...LEASE_SUMMARY, label: "quiet" } }, true],
+  ])("rejects %s", async (_, result, coordinated) => {
+    const path = replying({ version: 2, ok: true, result });
+    await expect(runWorker(path, { ...benchRequest, ...(coordinated ? { coordinate } : {}) }))
+      .rejects.toThrow(/unexpected result fields/);
+  });
+
+  it("keeps gpu-axi's code and suggestion from a coded failure", async () => {
+    const path = replying({ version: 2, ok: false, error: "gpu-axi lease claim: lease declined", code: "GPU_CONTENDED", suggestion: "gpu-axi status" });
+    await expect(runWorker(path, { ...benchRequest, coordinate })).rejects.toMatchObject({
+      message: "gpu-axi lease claim: lease declined", code: "GPU_CONTENDED", suggestion: "gpu-axi status", exitCode: 1,
+    });
+  });
 });
