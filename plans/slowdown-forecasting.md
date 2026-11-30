@@ -71,6 +71,8 @@ Develop and evaluate a read-only forecast of benchmark slowdown on this Mac. Pre
 
 The initial boundary-capture smoke comparison detected its controlled competitor in all eight instrumented runs, but scans cost about 3.5 ms and short-window CPU accounting sometimes exceeded one core for a single-threaded process. These observations motivate explicit observer-cost and longer-window validation; they do not validate a forecasting model.
 
+The full instrumented gate completed 500 runs on 2026-11-30 (`repeatability-2026-11-30T05-44-16.597Z.json`). Within-graph correlation of log latency with overlapping external CPU demand was 0.55 CPU / 0.47 GPU, versus only 0.06 / 0.12 for preceding demand. Python PID 60477 was the largest contributor: about 3.2 cores during ordinary CPU runs versus 6.6 during slow CPU runs, but present in every run. Thus contemporaneous contention is supported more strongly than advance warning. Prioritize standardized longer pre-run windows and workload transitions; do not deploy an absolute CPU-load threshold from this session. Detailed evidence and limitations are in `plans/process-activity.md`.
+
 ## Follow-ups
 
 None. Any automatic scheduling policy is outside this plan and requires its own design after shadow evaluation.
