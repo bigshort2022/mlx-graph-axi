@@ -9,6 +9,7 @@ from contextlib import contextmanager, redirect_stdout
 from importlib.metadata import version as package_version
 
 import coordination
+import activity
 
 
 VERSION = 2
@@ -132,21 +133,35 @@ def gcn_device(device):
 
 def measure(mx, graph, device, steps, timed_region=lambda run: (run(), {})):
     """Prepares and warms up, then runs the timed passes through timed_region (a gpu-axi lease when coordinated)."""
+    capture = activity.requested_capture()
+    activity_window = None
     with gcn_device(device) as aggregation:
         layer, edges, features = prepare_gcn(graph)
         for _ in range(WARMUPS):
             mx.eval(forward_gcn(layer, edges, features))
 
         def timed():
+            nonlocal activity_window
+            process_before = capture.snapshot() if capture else None
             elapsed_ns = []
+            starts = []
             before = cpu_counters()
+            timed_start = time.perf_counter_ns()
             for _ in range(steps):
                 start_ns = time.perf_counter_ns()
                 mx.eval(forward_gcn(layer, edges, features))
                 elapsed_ns.append(time.perf_counter_ns() - start_ns)
-            return elapsed_ns, host_cpu(before, cpu_counters())
+                if capture:
+                    starts.append(start_ns)
+            timed_end = time.perf_counter_ns()
+            host = host_cpu(before, cpu_counters())
+            if capture:
+                activity_window = (process_before, capture.snapshot(), timed_start, timed_end, starts, elapsed_ns)
+            return elapsed_ns, host
 
         timing, extra = timed_region(timed)
+    if capture:
+        capture.finish(*activity_window)
     return aggregation, timing, extra
 
 

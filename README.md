@@ -70,3 +70,5 @@ npm run corpus:gate:repeatability   # 5 coordinated bench runs per graph and dev
 ```
 
 The repeatability gate needs `gpu-axi` and starts only when `gpu-axi admit` reports `clean`. On a Mac with an active display, WindowServer alone can exceed that limit.
+
+Each repeatability report includes [per-process CPU/I/O activity](specs/process-activity.md) bracketing the timed passes, a pre-timing baseline, pass timestamps, GPU attribution, and observation gaps. Capture runs outside individual timers but can still perturb execution; reports include snapshot cost. Protected or exited processes remain unknown. The [forecasting plan](plans/slowdown-forecasting.md) defines pre-run-only predictors and chronological evaluation; no predictive scheduler is deployed.

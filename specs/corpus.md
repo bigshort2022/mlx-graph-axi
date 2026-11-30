@@ -41,6 +41,8 @@ These gates decide whether bench results on a Mac can support a decision. Both r
 
 The gate reports every run (graph, device, label, host CPU, in or out of band, median, p95) and, for each graph, its spread and how many runs were judged, not just pass or fail.
 
+The repeatability gate also retains [timed-pass process activity](process-activity.md): per-process CPU/I/O deltas, a pre-timing baseline, individual pass timestamps, coverage gaps, and snapshot costs. The full GPU admission or lease object is retained separately. This instrumentation does not change any verdict rule.
+
 ## Principles
 
 **Inherited:**

@@ -35,9 +35,9 @@ for (const entry of graphs) {
   }
 }
 
-function run(command, args) {
+function run(command, args, env = process.env) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
     const out = [];
     const err = [];
     child.stdout.on("data", (chunk) => out.push(chunk));
@@ -88,13 +88,18 @@ if (admission?.label !== "clean") {
 }
 const runs = [];
 const started = new Date();
+const reportDir = join(root, ".corpus", "gate");
+const stamp = started.toISOString().replaceAll(":", "-");
+const activityDir = join(reportDir, `activity-${stamp}`);
+await mkdir(activityDir, { recursive: true });
 for (let round = 1; round <= RUNS; round++) {
   // Rounds, not five back-to-back runs, so a graph's runs are spread over the whole gate.
   for (const entry of graphs) {
     for (const device of DEVICES) {
       const args = [bin, "bench", entry.path, "--device", device, "--steps", String(STEPS), "--coordinate", "--json"];
       if (device === "gpu") args.push("--wait", "60");
-      const result = await run(process.execPath, args);
+      const activityPath = join(activityDir, `${entry.id}-${device}-r${round}.json`);
+      const result = await run(process.execPath, args, { ...process.env, MLX_GRAPH_AXI_ACTIVITY_PATH: activityPath });
       let reply;
       try {
         reply = JSON.parse(result.stdout);
@@ -105,11 +110,20 @@ for (let round = 1; round <= RUNS; round++) {
         runs.push({ round, graph: entry.id, device, error: [reply.code, reply.error].filter(Boolean).join(": ") });
         continue;
       }
+      let activity;
+      try {
+        activity = JSON.parse(await readFile(activityPath, "utf8"));
+        if (activity.version !== 1 || activity.passes?.length !== STEPS) throw new Error("invalid activity capture");
+      } catch (error) {
+        runs.push({ round, graph: entry.id, device, error: `process activity: ${error.message}` });
+        continue;
+      }
       const condition = device === "gpu" ? reply.gpuLease : reply.gpuAdmission;
       runs.push({
         round, graph: entry.id, device, label: condition.label, otherGpuPct: condition.otherGpuPct ?? null,
         meanMHz: condition.meanMHz ?? null, deviceActivePct: condition.deviceActivePct ?? null,
         hostCpuGhz: reply.hostCpu.ghz, hostCpuIpc: reply.hostCpu.ipc, medianMs: reply.medianMs, p95Ms: reply.p95Ms,
+        condition, activityPath, activity,
       });
     }
   }
@@ -118,10 +132,8 @@ for (let round = 1; round <= RUNS; round++) {
 }
 
 const verdicts = repeatabilityVerdicts(runs, RUNS);
-const reportDir = join(root, ".corpus", "gate");
-await mkdir(reportDir, { recursive: true });
-const reportPath = join(reportDir, `repeatability-${started.toISOString().replaceAll(":", "-")}.json`);
-await writeFile(reportPath, `${JSON.stringify({ started: started.toISOString(), steps: STEPS, runs: withHostCpuBand(runs), verdicts }, null, 1)}\n`);
+const reportPath = join(reportDir, `repeatability-${stamp}.json`);
+await writeFile(reportPath, `${JSON.stringify({ started: started.toISOString(), instrumented: true, steps: STEPS, runs: withHostCpuBand(runs), verdicts }, null, 1)}\n`);
 
 for (const verdict of verdicts.filter((v) => !v.pass)) {
   console.log(`fail: ${verdict.graph} ${verdict.device}: ${verdict.reasons.join("; ")} ` +

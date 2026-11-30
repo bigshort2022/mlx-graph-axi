@@ -20,7 +20,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', {recursive:true, force:true})\" && tsc && node -e \"for (const f of ['graph.py', 'coordination.py']) require('node:fs').copyFileSync('src/worker/' + f, 'dist/worker/' + f)\"",
+    "build": "node -e \"require('node:fs').rmSync('dist', {recursive:true, force:true})\" && tsc && node -e \"for (const f of ['graph.py', 'coordination.py', 'activity.py']) require('node:fs').copyFileSync('src/worker/' + f, 'dist/worker/' + f)\"",
     "pretest": "npm run build",
     "test": "vitest run",
     "test:mlx": "npm run build && MLX_GRAPH_AXI_REAL=1 vitest run test/bench-real.test.ts",

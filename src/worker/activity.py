@@ -1,0 +1,131 @@
+"""Opt-in diagnostic snapshots. No subprocesses or polling inside pass timers."""
+import ctypes
+import json
+import os
+import time
+from pathlib import Path
+
+
+class RusageInfo(ctypes.Structure):
+    # rusage_info_v6, sys/resource.h: UUID followed by counters and reserved slots.
+    _fields_ = [("uuid", ctypes.c_uint8 * 16), ("c", ctypes.c_uint64 * 72)]
+
+
+class Timebase(ctypes.Structure):
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+
+def process_deltas(before, after, worker_pid, timed_start, timed_end):
+    """Counter differences over per-process read intervals, not scan-wide averages."""
+    old, new = before["processes"], after["processes"]
+    rows, reused, invalid, idle = [], [], [], 0
+    for pid in sorted(old.keys() & new.keys()):
+        if pid == worker_pid:
+            continue
+        a, b = old[pid], new[pid]
+        if a["startId"] != b["startId"]:
+            reused.append(pid)
+            continue
+        interval = b["atNs"] - a["atNs"]
+        delta = {key: b[key] - a[key] for key in ("cpuNs", "readBytes", "writeBytes", "pageins")}
+        if interval <= 0 or any(value < 0 for value in delta.values()):
+            invalid.append(pid)
+            continue
+        if not any(delta.values()):
+            idle += 1
+            continue
+        rows.append({
+            "pid": pid, "startId": a["startId"], "cpuMs": delta.pop("cpuNs") / 1e6,
+            "cpuPct": (b["cpuNs"] - a["cpuNs"]) / interval * 100,
+            "intervalMs": interval / 1e6, "beforeOffsetMs": (a["atNs"] - timed_start) / 1e6,
+            "afterOffsetMs": (b["atNs"] - timed_end) / 1e6, **delta,
+        })
+    rows.sort(key=lambda row: row["cpuPct"], reverse=True)
+    return {
+        "processes": rows, "idleProcesses": idle, "reusedPids": reused, "invalidPids": invalid,
+        "appearedPids": sorted(new.keys() - old.keys()),
+        "disappearedOrUnreadablePids": sorted(old.keys() - new.keys()),
+        "unreadableBeforePids": before["unreadablePids"], "unreadableAfterPids": after["unreadablePids"],
+    }
+
+
+class Capture:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.pid = os.getpid()
+        self.lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        self.lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self.lib.proc_listallpids.restype = ctypes.c_int
+        self.lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+        self.lib.proc_pid_rusage.restype = ctypes.c_int
+        self.lib.proc_name.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        self.lib.proc_name.restype = ctypes.c_int
+        tb = Timebase()
+        if ctypes.CDLL("/usr/lib/libSystem.dylib").mach_timebase_info(ctypes.byref(tb)) != 0 or not tb.denom:
+            raise RuntimeError("process activity: unavailable Mach timebase")
+        self.ns_per_tick = tb.numer / tb.denom
+        self.anchor_ns = time.perf_counter_ns()
+        self.wall_ns = time.time_ns()
+        self.initial = self.snapshot()
+
+    def snapshot(self):
+        start = time.perf_counter_ns()
+        capacity = self.lib.proc_listallpids(None, 0) + 256
+        if capacity <= 256:
+            raise RuntimeError("process activity: cannot enumerate processes")
+        pids = (ctypes.c_int * capacity)()
+        count = self.lib.proc_listallpids(pids, ctypes.sizeof(pids))
+        if count <= 0:
+            raise RuntimeError("process activity: process enumeration failed")
+        rows, unreadable = {}, []
+        for pid in pids[:min(count, capacity)]:
+            if pid <= 0:
+                continue
+            info = RusageInfo()
+            t0 = time.perf_counter_ns()
+            result = self.lib.proc_pid_rusage(pid, 6, ctypes.byref(info))
+            t1 = time.perf_counter_ns()
+            if result != 0:
+                unreadable.append(pid)
+                continue
+            c = info.c
+            rows[pid] = {
+                "startId": str(c[8]), "atNs": (t0 + t1) // 2,
+                "cpuNs": (c[0] + c[1]) * self.ns_per_tick,
+                "readBytes": c[16], "writeBytes": c[17], "pageins": c[4],
+            }
+        return {"startNs": start, "endNs": time.perf_counter_ns(), "listed": min(count, capacity),
+                "truncated": count >= capacity, "unreadablePids": unreadable, "processes": rows}
+
+    def finish(self, before, after, timed_start, timed_end, starts, elapsed):
+        pre = process_deltas(self.initial, before, self.pid, timed_start, timed_start)
+        during = process_deltas(before, after, self.pid, timed_start, timed_end)
+        # Lookup names only after timing/release; do not expose command-line arguments.
+        names = {}
+        for row in pre["processes"] + during["processes"]:
+            key = (row["pid"], row["startId"])
+            if key not in names:
+                info, buf = RusageInfo(), ctypes.create_string_buffer(1024)
+                same = self.lib.proc_pid_rusage(row["pid"], 6, ctypes.byref(info)) == 0 and str(info.c[8]) == row["startId"]
+                names[key] = buf.value.decode("utf-8", "replace") if same and self.lib.proc_name(row["pid"], buf, len(buf)) > 0 else None
+            row["process"] = names[key]
+        def scan_summary(scan):
+            return {"startOffsetMs": (scan["startNs"] - timed_start) / 1e6,
+                    "endOffsetMs": (scan["endNs"] - timed_start) / 1e6,
+                    "durationMs": (scan["endNs"] - scan["startNs"]) / 1e6,
+                    "listed": scan["listed"], "readable": len(scan["processes"]), "truncated": scan["truncated"]}
+        report = {
+            "version": 1, "instrumented": True, "workerPid": self.pid,
+            "timedStartUnixNs": str(self.wall_ns + timed_start - self.anchor_ns),
+            "timedDurationMs": (timed_end - timed_start) / 1e6,
+            "scans": {"initial": scan_summary(self.initial), "before": scan_summary(before), "after": scan_summary(after)},
+            "passes": [{"offsetMs": (start - timed_start) / 1e6, "elapsedMs": ns / 1e6}
+                       for start, ns in zip(starts, elapsed)],
+            "before": pre, "during": during,
+        }
+        self.path.write_text(json.dumps(report, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def requested_capture():
+    path = os.environ.get("MLX_GRAPH_AXI_ACTIVITY_PATH")
+    return Capture(path) if path else None
