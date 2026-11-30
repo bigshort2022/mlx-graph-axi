@@ -5,6 +5,8 @@ import os
 import time
 from pathlib import Path
 
+from process_commands import CommandReader
+
 
 class RusageInfo(ctypes.Structure):
     # rusage_info_v6, sys/resource.h: UUID followed by counters and reserved slots.
@@ -53,7 +55,7 @@ class Capture:
     def __init__(self, path):
         self.path = Path(path)
         self.pid = os.getpid()
-        self.lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        self.lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
         self.lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
         self.lib.proc_listallpids.restype = ctypes.c_int
         self.lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
@@ -67,6 +69,18 @@ class Capture:
         self.anchor_ns = time.perf_counter_ns()
         self.wall_ns = time.time_ns()
         self.initial = self.snapshot()
+        self.command_reader = CommandReader(self.lib, RusageInfo)
+        self.command_metadata = {}
+        self.initial_metadata_ms = self.collect_metadata(self.initial)
+
+    def collect_metadata(self, *snapshots):
+        start = time.perf_counter_ns()
+        for snapshot in snapshots:
+            for pid, row in snapshot["processes"].items():
+                key = (pid, row["startId"])
+                if key not in self.command_metadata:
+                    self.command_metadata[key] = self.command_reader.read(pid, row["startId"])
+        return (time.perf_counter_ns() - start) / 1e6
 
     def snapshot(self):
         start = time.perf_counter_ns()
@@ -100,15 +114,22 @@ class Capture:
     def finish(self, before, after, timed_start, timed_end, starts, elapsed):
         pre = process_deltas(self.initial, before, self.pid, timed_start, timed_start)
         during = process_deltas(before, after, self.pid, timed_start, timed_end)
-        # Lookup names only after timing/release; do not expose command-line arguments.
-        names = {}
+        final_metadata_ms = self.collect_metadata(before, after)
+        inventory = []
+        for metadata in self.command_metadata.values():
+            row = dict(metadata)
+            row["commandObservedOffsetMs"] = (row.pop("observedNs") - timed_start) / 1e6
+            inventory.append(row)
+        known_pids = {row["pid"] for row in inventory}
+        unreadable = set().union(*(set(s["unreadablePids"]) for s in (self.initial, before, after)))
+        inventory.extend({"pid": pid, "startId": None, "process": None, "commandLine": None,
+                          "commandStatus": "unavailable", "commandObservedOffsetMs": None}
+                         for pid in sorted(unreadable - known_pids))
+        metadata_by_identity = {(row["pid"], row["startId"]): row for row in inventory}
         for row in pre["processes"] + during["processes"]:
-            key = (row["pid"], row["startId"])
-            if key not in names:
-                info, buf = RusageInfo(), ctypes.create_string_buffer(1024)
-                same = self.lib.proc_pid_rusage(row["pid"], 6, ctypes.byref(info)) == 0 and str(info.c[8]) == row["startId"]
-                names[key] = buf.value.decode("utf-8", "replace") if same and self.lib.proc_name(row["pid"], buf, len(buf)) > 0 else None
-            row["process"] = names[key]
+            metadata = metadata_by_identity[(row["pid"], row["startId"])]
+            row.update({key: metadata[key] for key in
+                        ("process", "commandLine", "commandStatus", "commandObservedOffsetMs")})
         def scan_summary(scan):
             return {"startOffsetMs": (scan["startNs"] - timed_start) / 1e6,
                     "endOffsetMs": (scan["endNs"] - timed_start) / 1e6,
@@ -122,6 +143,8 @@ class Capture:
             "passes": [{"offsetMs": (start - timed_start) / 1e6, "elapsedMs": ns / 1e6}
                        for start, ns in zip(starts, elapsed)],
             "before": pre, "during": during,
+            "processes": inventory,
+            "commandCaptureMs": {"initial": self.initial_metadata_ms, "final": final_metadata_ms},
         }
         self.path.write_text(json.dumps(report, allow_nan=False) + "\n", encoding="utf-8")
 
