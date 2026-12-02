@@ -67,8 +67,11 @@ CLI metadata lives in `src/cli/commands.ts`; skill routing in `src/skill/content
 npm run corpus:build                # ~153 MB of downloads; exits 1 on any hash or inspect mismatch
 npm run corpus:gate:correctness     # worker GCN vs a float64 reference, CPU and GPU, every eligible graph
 npm run corpus:gate:repeatability   # 5 coordinated bench runs per graph and device; needs a quiet GPU
+npm run corpus:gate:repeatability -- --vm  # also capture guest processes/container counters in running Colima
 ```
 
 The repeatability gate needs `gpu-axi` and starts only when `gpu-axi admit` reports `clean`. On a Mac with an active display, WindowServer alone can exceed that limit.
 
 Each repeatability report includes [per-process CPU/I/O activity](specs/process-activity.md) bracketing the timed passes, a pre-timing baseline, pass timestamps, GPU attribution, and observation gaps. A process inventory retains executable/script/module identities and option names, with argument values and inline code redacted; initially captured identities survive process exit. Capture runs outside individual timers but can still perturb execution; reports include counter-scan and command-collection costs. Protected processes and processes that exit before metadata collection remain unknown. The [forecasting plan](plans/slowdown-forecasting.md) defines pre-run-only predictors and chronological evaluation; no predictive scheduler is deployed.
+
+`--vm` uses one persistent guest observer per benchmark, outside pass timers, and records guest processes, Docker cgroup CPU/I/O, system CPU, observer overhead and transport bounds. It requires an already-running Colima guest with Python 3 and cgroup v2; it does not install software or alter services. Linux CPU ticks may be coarser than the timed loop, and host virtualization/file-sharing overhead can remain unexplained by guest activity.

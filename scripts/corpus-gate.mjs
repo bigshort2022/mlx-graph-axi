@@ -17,10 +17,11 @@ const STEPS = 30;
 const DEVICES = ["cpu", "gpu"];
 
 const gate = process.argv[2];
+const vm = process.argv.includes("--vm");
 const onlyAt = process.argv.indexOf("--only");
 const only = onlyAt > 0 ? new RegExp(process.argv[onlyAt + 1] ?? "") : null;
-if (gate !== "correctness" && gate !== "repeatability") {
-  console.log("usage: node scripts/corpus-gate.mjs correctness|repeatability [--only <regex>]");
+if ((gate !== "correctness" && gate !== "repeatability") || (vm && gate !== "repeatability")) {
+  console.log("usage: node scripts/corpus-gate.mjs correctness|repeatability [--only <regex>] [--vm (repeatability only)]");
   process.exit(2);
 }
 
@@ -42,6 +43,7 @@ function run(command, args, env = process.env) {
     const err = [];
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.stderr.on("data", (chunk) => err.push(chunk));
+    child.on("error", (error) => resolve({ code: 1, stdout: "", stderr: error.message }));
     child.on("close", (code) => resolve({ code, stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString() }));
   });
 }
@@ -67,6 +69,17 @@ if (gate === "correctness") {
       `worst error ${worstSeen.toFixed(3)} of tolerance`);
   }
   process.exit(failures === 0 ? 0 : 1);
+}
+
+if (vm) {
+  const probe = await run("colima", ["ssh", "--", "python3", "-c",
+    "import json,pathlib;print(json.dumps({'linux':pathlib.Path('/proc/stat').is_file(),'cgroupV2':pathlib.Path('/sys/fs/cgroup/cgroup.controllers').exists()}))"]);
+  let guest;
+  try { guest = JSON.parse(probe.stdout); } catch {}
+  if (probe.code !== 0 || guest?.linux !== true || guest?.cgroupV2 !== true) {
+    console.error("error: --vm requires an already-running Colima Linux guest with Python 3 and cgroup v2; check colima status");
+    process.exit(1);
+  }
 }
 
 const bin = join(root, "bin", "mlx-graph-axi.js");
@@ -99,7 +112,9 @@ for (let round = 1; round <= RUNS; round++) {
       const args = [bin, "bench", entry.path, "--device", device, "--steps", String(STEPS), "--coordinate", "--json"];
       if (device === "gpu") args.push("--wait", "60");
       const activityPath = join(activityDir, `${entry.id}-${device}-r${round}.json`);
-      const result = await run(process.execPath, args, { ...process.env, MLX_GRAPH_AXI_ACTIVITY_PATH: activityPath });
+      const result = await run(process.execPath, args, {
+        ...process.env, MLX_GRAPH_AXI_ACTIVITY_PATH: activityPath, MLX_GRAPH_AXI_VM_COLIMA: vm ? "1" : "0",
+      });
       let reply;
       try {
         reply = JSON.parse(result.stdout);
@@ -114,6 +129,7 @@ for (let round = 1; round <= RUNS; round++) {
       try {
         activity = JSON.parse(await readFile(activityPath, "utf8"));
         if (activity.version !== 1 || activity.passes?.length !== STEPS) throw new Error("invalid activity capture");
+        if (vm && activity.vm?.status !== "measured") throw new Error("missing VM activity capture");
       } catch (error) {
         runs.push({ round, graph: entry.id, device, error: `process activity: ${error.message}` });
         continue;
@@ -133,7 +149,7 @@ for (let round = 1; round <= RUNS; round++) {
 
 const verdicts = repeatabilityVerdicts(runs, RUNS);
 const reportPath = join(reportDir, `repeatability-${stamp}.json`);
-await writeFile(reportPath, `${JSON.stringify({ started: started.toISOString(), instrumented: true, steps: STEPS, runs: withHostCpuBand(runs), verdicts }, null, 1)}\n`);
+await writeFile(reportPath, `${JSON.stringify({ started: started.toISOString(), instrumented: true, vm: vm ? "colima" : null, steps: STEPS, runs: withHostCpuBand(runs), verdicts }, null, 1)}\n`);
 
 for (const verdict of verdicts.filter((v) => !v.pass)) {
   console.log(`fail: ${verdict.graph} ${verdict.device}: ${verdict.reasons.join("; ")} ` +

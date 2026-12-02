@@ -22,6 +22,18 @@ Read native argument vectors directly, without shelling out to `ps`. Parse exact
 
 The process inventory and active rows expose `commandLine`, `commandStatus` (`captured`, `unavailable`, `exited`, or `pid-reused`), and a metadata observation offset. `captured` describes the sanitized representation, not an assertion that a script was recoverable. Metadata captured after timing is diagnostic only, never a pre-run forecasting feature.
 
+## Colima guest activity
+
+`corpus-gate.mjs repeatability --vm` additionally records activity inside the already-running Colima VM. It checks guest Python access before running the gate and never starts, stops, installs into, or reconfigures the VM or containers. Without `--vm`, no guest connection is opened. The gate explicitly requests guest capture through `MLX_GRAPH_AXI_VM_COLIMA=1` together with the ordinary activity sidecar; requesting guest capture without a sidecar is an error.
+
+Each benchmark opens one persistent, read-only guest observer connection before preparation/warm-ups, uses it for the initial and two bracketing snapshots, then closes it on success or error. No SSH command, polling, or guest read occurs inside a per-pass timer. The report identifies the host connection PID and guest observer PID and exposes observer cost separately; observer CPU must not be blamed on a user workload.
+
+Guest snapshots retain Linux process CPU ticks, minor/major faults, readable I/O counters, PID plus start-tick identity, sanitized commands using the same conservative rules, and cgroup/container membership. They also retain system CPU counters and observed Docker cgroup-v2 CPU usage, throttling, I/O and current memory. Container names come from a startup inventory; newly discovered containers remain identifiable by ID when a name is not available. Missing permissions, process/cgroup churn, counter resets and a changed guest boot ID remain explicit unknowns, never invented zero activity or deltas across different identities.
+
+Host and guest monotonic clocks are independent. Record host request-send/reply-receive offsets for every guest snapshot and compute guest counter rates only using guest elapsed time. The two snapshots bracket the timed loop but include transport and host-scan margins; never claim exact per-pass attribution or subtract timestamps across clock domains. Preserve Linux's reported CPU tick resolution (currently 10 ms in this VM); very short loops may show zero process ticks despite real work. Container CPU accounting in microseconds and system CPU deltas complement, rather than override, that limit. Memory is current state; CPU/I/O/fault counters are differenced history.
+
+The activity sidecar adds `vm` with guest identity, observed processes/containers, pre-timing and timed-window deltas, transport/scan timing and coverage gaps. A requested observer failure fails the run, not silently drops the VM evidence. Existing admission, host-CPU bands, minimum judged runs and the 20% spread bound are unchanged. Guest process/container demand cannot account for all host hypervisor or virtiofs CPU cost; a quiet guest does not prove that the host VM process was idle.
+
 ## Gate report
 
 macOS may update process CPU accounting in batches. Over millisecond intervals, even a single-threaded process can show a delta rate above 100%; preserve it rather than clamp or treat it as instantaneous utilization. Interpret rates with the interval and coverage, and use longer pre-run windows before attempting forecasts.

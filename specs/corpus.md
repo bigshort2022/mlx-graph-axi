@@ -43,6 +43,8 @@ The gate reports every run (graph, device, label, host CPU, in or out of band, m
 
 The repeatability gate also retains [timed-pass process activity](process-activity.md): per-process CPU/I/O deltas, a pre-timing baseline, individual pass timestamps, coverage gaps, and snapshot costs. The full GPU admission or lease object is retained separately. This instrumentation does not change any verdict rule.
 
+`repeatability --vm` additionally retains Colima guest process, system-CPU and container cgroup activity bracketing the timed passes, with sanitized identities, observer demand, counter resolution and transport margins. The VM must already be running with Python 3 and cgroup v2; explicitly requested capture failures remain failed runs. No VM-based run exclusion or verdict change is introduced.
+
 ## Principles
 
 **Inherited:**

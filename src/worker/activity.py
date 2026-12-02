@@ -4,8 +4,10 @@ import json
 import os
 import time
 from pathlib import Path
+from contextlib import contextmanager
 
 from process_commands import CommandReader
+from vm_activity import VmCapture
 
 
 class RusageInfo(ctypes.Structure):
@@ -68,10 +70,19 @@ class Capture:
         self.ns_per_tick = tb.numer / tb.denom
         self.anchor_ns = time.perf_counter_ns()
         self.wall_ns = time.time_ns()
-        self.initial = self.snapshot()
-        self.command_reader = CommandReader(self.lib, RusageInfo)
-        self.command_metadata = {}
-        self.initial_metadata_ms = self.collect_metadata(self.initial)
+        self.vm = VmCapture() if os.environ.get("MLX_GRAPH_AXI_VM_COLIMA") == "1" else None
+        try:
+            self.initial = self.snapshot()
+            self.command_reader = CommandReader(self.lib, RusageInfo)
+            self.command_metadata = {}
+            self.initial_metadata_ms = self.collect_metadata(self.initial)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.vm:
+            self.vm.close()
 
     def collect_metadata(self, *snapshots):
         start = time.perf_counter_ns()
@@ -108,8 +119,11 @@ class Capture:
                 "cpuNs": (c[0] + c[1]) * self.ns_per_tick,
                 "readBytes": c[16], "writeBytes": c[17], "pageins": c[4],
             }
-        return {"startNs": start, "endNs": time.perf_counter_ns(), "listed": min(count, capacity),
-                "truncated": count >= capacity, "unreadablePids": unreadable, "processes": rows}
+        result = {"startNs": start, "endNs": time.perf_counter_ns(), "listed": min(count, capacity),
+                  "truncated": count >= capacity, "unreadablePids": unreadable, "processes": rows}
+        if self.vm:
+            result["vm"] = self.vm.snapshot()
+        return result
 
     def finish(self, before, after, timed_start, timed_end, starts, elapsed):
         pre = process_deltas(self.initial, before, self.pid, timed_start, timed_start)
@@ -146,9 +160,23 @@ class Capture:
             "processes": inventory,
             "commandCaptureMs": {"initial": self.initial_metadata_ms, "final": final_metadata_ms},
         }
+        if self.vm:
+            report["vm"] = self.vm.report(self.initial["vm"], before["vm"], after["vm"], timed_start, timed_end)
         self.path.write_text(json.dumps(report, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def requested_capture():
     path = os.environ.get("MLX_GRAPH_AXI_ACTIVITY_PATH")
+    if os.environ.get("MLX_GRAPH_AXI_VM_COLIMA") == "1" and not path:
+        raise ValueError("VM activity requires MLX_GRAPH_AXI_ACTIVITY_PATH")
     return Capture(path) if path else None
+
+
+@contextmanager
+def capturing():
+    capture = requested_capture()
+    try:
+        yield capture
+    finally:
+        if capture:
+            capture.close()

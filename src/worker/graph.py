@@ -133,9 +133,8 @@ def gcn_device(device):
 
 def measure(mx, graph, device, steps, timed_region=lambda run: (run(), {})):
     """Prepares and warms up, then runs the timed passes through timed_region (a gpu-axi lease when coordinated)."""
-    capture = activity.requested_capture()
     activity_window = None
-    with gcn_device(device) as aggregation:
+    with activity.capturing() as capture, gcn_device(device) as aggregation:
         layer, edges, features = prepare_gcn(graph)
         for _ in range(WARMUPS):
             mx.eval(forward_gcn(layer, edges, features))
