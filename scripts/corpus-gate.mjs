@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { repeatabilityVerdicts, withHostCpuBand } from "./corpus/lib.mjs";
@@ -105,10 +105,25 @@ const reportDir = join(root, ".corpus", "gate");
 const stamp = started.toISOString().replaceAll(":", "-");
 const activityDir = join(reportDir, `activity-${stamp}`);
 await mkdir(activityDir, { recursive: true });
+const journalPath = join(reportDir, `repeatability-${stamp}.jsonl`);
+await appendFile(journalPath, `${JSON.stringify({
+  event: "gate-start", started: started.toISOString(), steps: STEPS, rounds: RUNS, vm: vm ? "colima" : null,
+  graphs: graphs.map((entry) => entry.id), devices: DEVICES,
+})}\n`, { flag: "wx" });
+console.log(`journal: ${journalPath}`);
+async function recordRun(run) {
+  const { activity, ...record } = run;
+  await appendFile(journalPath, `${JSON.stringify({ event: "run-result", at: new Date().toISOString(), run: record })}\n`);
+  runs.push(run);
+  if (run.error !== undefined) console.log(`fail-run: round ${run.round} ${run.graph} ${run.device}: ${run.error}`);
+}
 for (let round = 1; round <= RUNS; round++) {
   // Rounds, not five back-to-back runs, so a graph's runs are spread over the whole gate.
   for (const entry of graphs) {
     for (const device of DEVICES) {
+      await appendFile(journalPath, `${JSON.stringify({
+        event: "run-start", at: new Date().toISOString(), round, graph: entry.id, device,
+      })}\n`);
       const args = [bin, "bench", entry.path, "--device", device, "--steps", String(STEPS), "--coordinate", "--json"];
       if (device === "gpu") args.push("--wait", "60");
       const activityPath = join(activityDir, `${entry.id}-${device}-r${round}.json`);
@@ -122,7 +137,7 @@ for (let round = 1; round <= RUNS; round++) {
         reply = { error: `no JSON from bench (exit ${result.code}): ${result.stderr.trim().slice(-300)}` };
       }
       if (result.code !== 0 || reply.error !== undefined) {
-        runs.push({ round, graph: entry.id, device, error: [reply.code, reply.error].filter(Boolean).join(": ") });
+        await recordRun({ round, graph: entry.id, device, error: [reply.code, reply.error].filter(Boolean).join(": ") });
         continue;
       }
       let activity;
@@ -131,11 +146,11 @@ for (let round = 1; round <= RUNS; round++) {
         if (activity.version !== 1 || activity.passes?.length !== STEPS) throw new Error("invalid activity capture");
         if (vm && activity.vm?.status !== "measured") throw new Error("missing VM activity capture");
       } catch (error) {
-        runs.push({ round, graph: entry.id, device, error: `process activity: ${error.message}` });
+        await recordRun({ round, graph: entry.id, device, error: `process activity: ${error.message}` });
         continue;
       }
       const condition = device === "gpu" ? reply.gpuLease : reply.gpuAdmission;
-      runs.push({
+      await recordRun({
         round, graph: entry.id, device, label: condition.label, otherGpuPct: condition.otherGpuPct ?? null,
         meanMHz: condition.meanMHz ?? null, deviceActivePct: condition.deviceActivePct ?? null,
         hostCpuGhz: reply.hostCpu.ghz, hostCpuIpc: reply.hostCpu.ipc, medianMs: reply.medianMs, p95Ms: reply.p95Ms,

@@ -40,6 +40,8 @@ macOS may update process CPU accounting in batches. Over millisecond intervals, 
 
 Each completed run retains its activity sidecar path and captured data, its full GPU condition object, and its ordinary timing/host-CPU fields. Failed captures remain failed runs; no replacement, retries, threshold relaxation, or process-based exclusions are introduced.
 
+Before each attempt the gate appends its identity to a timestamped JSON-lines journal, and after completion appends its timing/condition fields, error if any, and activity-sidecar path. The journal is written between benchmarks, outside timing, so an interrupted gate does not lose completed measurements or failure details. A final aggregate report and verdicts are written only after all attempts finish; a partial journal is not a completed gate.
+
 ## Forecasting boundary
 
 Only information available before the timed loop may become a forecasting input. During-run CPU rates, measured host clock/IPC, the completed lease, and elapsed times are explanatory outcomes, not predictors for that same run. A single gate is exploratory evidence, not a validated predictor; see the slowdown-forecasting plan for chronological evaluation and controlled experiments.
