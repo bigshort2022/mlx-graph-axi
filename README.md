@@ -2,6 +2,8 @@
 
 Inspect local graph data and measure a warm, full-batch GCN forward pass with [mlx-graphs](https://github.com/mlx-graphs/mlx-graphs). This is not MLX computation-graph tracing, a training benchmark, or a PyG comparison.
 
+Requires Node 20 or newer. Graph inspection is portable; native benchmarks require Apple Silicon, a compatible macOS version, `uv`, and Python 3.12.
+
 ## Install locally
 
 From this repository, with Node 20 or newer:
@@ -9,12 +11,14 @@ From this repository, with Node 20 or newer:
 ```sh
 npm ci
 npm run build
-npm run skill:gen
+npm run skill:check
 npm pack
 npm install --prefix "$PWD/.local-cli" ./mlx-graph-axi-0.1.0.tgz
 export PATH="$PWD/.local-cli/node_modules/.bin:$PATH"
 mlx-graph-axi inspect --fixture
 ```
+
+`npm pack` rebuilds the CLI and rejects a stale generated skill automatically. After changing CLI metadata or skill routing, run `npm run build && npm run skill:gen` before packing.
 
 Inspection and help work without Python. To enable native execution on macOS arm64, run `uv sync --locked --python 3.12` in this checkout (or in the unpacked npm package). This creates a project-local `.venv`. Select that interpreter if the CLI is launched elsewhere:
 
@@ -52,10 +56,11 @@ Use `/mlx-graph-axi` or ask about a local GNN graph. Other Agent Skills hosts ca
 npm test
 npm run test:mlx                 # real CPU + Metal; requires the locked environment
 npm run skill:check              # fails if the checked-in skill is stale
-npx -y axi-axi validate "node bin/mlx-graph-axi.js" --dir .
+npm run test:package             # packs, installs offline in a temporary directory, tests outside the checkout
+npx -y axi-axi@0.1.0 validate "node bin/mlx-graph-axi.js" --dir .
 ```
 
-The portable CI job does not stand in for the release hardware gate: run `test:mlx` on a Mac with working Metal before shipping.
+CI checks the portable CLI on Node 20 and 26, verifies the generated skill, and smoke-tests the installed tarball. It does not stand in for the release hardware gate: run `test:mlx` on an Apple Silicon Mac with working Metal before shipping. The hardware test uses a four-node fixture, not the full pilot corpus.
 
 CLI metadata lives in `src/cli/commands.ts`; skill routing in `src/skill/content.ts`. After editing either, build and run `npm run skill:gen`. The benchmark uses upstream `GCNConv` with normalization and self-loops; no cross-framework speedup is implied.
 
@@ -75,3 +80,7 @@ The repeatability gate needs `gpu-axi` and starts only when `gpu-axi admit` repo
 Each repeatability report includes [per-process CPU/I/O activity](specs/process-activity.md) bracketing the timed passes, a pre-timing baseline, pass timestamps, GPU attribution, and observation gaps. A process inventory retains executable/script/module identities and option names, with argument values and inline code redacted; initially captured identities survive process exit. Capture runs outside individual timers but can still perturb execution; reports include counter-scan and command-collection costs. Protected processes and processes that exit before metadata collection remain unknown. The [forecasting plan](plans/slowdown-forecasting.md) defines pre-run-only predictors and chronological evaluation; no predictive scheduler is deployed.
 
 `--vm` uses one persistent guest observer per benchmark, outside pass timers, and records guest processes, Docker cgroup CPU/I/O, system CPU, observer overhead and transport bounds. It requires an already-running Colima guest with Python 3 and cgroup v2; it does not install software or alter services. Linux CPU ticks may be coarser than the timed loop, and host virtualization/file-sharing overhead can remain unexplained by guest activity.
+
+## License
+
+[MIT](LICENSE). Downloaded pilot datasets retain their upstream terms; they are not included in this repository or the npm package.
