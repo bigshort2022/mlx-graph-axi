@@ -292,6 +292,20 @@ Recovery drills, run on both arms after the soak:
 
 Next fix, before any engine switch: make the native observer deadline survive sleep, either by re-arming when its timer fires late or by restarting a failed observer with backoff, and test a forced in-flight suspension.
 
+### 2026-12-23 — suspension-aware observer deadlines
+
+**Fixed and deployed to the live panel on 2026-12-23.** The previous runtime is preserved as `dist.before-deadline` in the panel home for rollback. After deployment, the live `dist` matched the build exactly. A `launchctl kickstart -k` restart and a Firefox reopen left the panel healthy, with host, processes and GPU measured and no missed ticks. `deadline()` in `src/panel/collectors.ts` now replaces the bare `setTimeout` deadlines for the native observer (8 s) and both GPU paths (5 s). When the callback runs more than 1 s late, it restarts the full wait instead of failing. That only happens if the process was suspended (sleep or `SIGSTOP`), since libuv 1.52.1 times with `mach_continuous_time`. A request that misses an on-time deadline still fails terminally, and restart-on-failure policy is unchanged. The GPU path also had this defect. After the fix, its own missed-period check still discards the window that spans the gap (`gpu_discontinuity`) and opens a fresh reader on the next tick. The comment claiming that the uptime clock stops during sleep was corrected. The rule is in `specs/session-panel.md`.
+
+Forced mid-request suspension: two fresh private LaunchAgent copies of the deployed runtime, one unchanged and one differing only in `collectors.js`, ran with headless viewers. In each trial both arms booted fresh. We stopped the observer process first, waited 2.2 s so the panel's next request was in flight, suspended each whole panel tree for 30 s and resumed it. We then counted events over 14 s.
+
+| Trial | Live runtime | Fixed runtime |
+| --- | --- | --- |
+| Python observer request in flight (2 trials) | 2 of 2: `monitor_unavailable` on all 7 later process events; no recovery | 2 of 2: 8 of 8 process events measured |
+| GPU helper request in flight (2 trials) | 2 of 2: `gpu_unavailable` on all 7 later GPU events; no recovery | 2 of 2: one `gpu_discontinuity`, then 7 measured |
+| Whole tree only (control) | all sources measured | all sources measured |
+
+Host stayed measured throughout, and every panel process survived. Verification: `npm run build` passed (strict `tsc`). `npx vitest run --exclude '**/.corpus/**' --exclude '**/node_modules/**' test/panel- test/process-activity.test.ts` passed 111/111 in 11 files, including new tests: a native request whose deadline fires late after a 30 s suspension stays measured, while an on-time expiry fails; and a suspended shared GPU window becomes `gpu_discontinuity` before a fresh measured window. The first post-resume process sample still averages rates over the suspension, consistent with existing behavior.
+
 ## Follow-ups
 
 None within the approved read-only scope. Process controls, remote access, forecast overlays and standalone-benchmark session recording require separately approved contracts.
