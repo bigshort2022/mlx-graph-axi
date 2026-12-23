@@ -100,11 +100,26 @@ export class HostCollector {
   }
 }
 
+// libuv on macOS times with mach_continuous_time, so timers keep running through
+// system sleep and SIGSTOP. A deadline callback that runs over a second late was
+// suspended, not left unanswered: restart the full wait instead of failing the
+// request that was in flight when the host stopped. Returns a cancel function.
+const SUSPENDED_MS = 1000;
+export function deadline(ms: number, expire: () => void): () => void {
+  let timer: NodeJS.Timeout;
+  const arm = (): void => {
+    const due = performance.now() + ms;
+    timer = setTimeout(() => { if (performance.now() - due > SUSPENDED_MS) arm(); else expire(); }, ms);
+  };
+  arm();
+  return () => clearTimeout(timer);
+}
+
 /** Single request slot, bounded stdout, discarded stderr, and no restart after failure. */
 export class NativeCollector {
   private child?: ChildProcess;
   private ready?: Promise<void>;
-  private pending?: { resolve: (v: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+  private pending?: { resolve: (v: unknown) => void; reject: (error: Error) => void; cancel: () => void };
   private buffer = Buffer.alloc(0);
   private failed = false;
   private closed = false;
@@ -114,7 +129,7 @@ export class NativeCollector {
   private fail(): void {
     this.failed = true;
     if (this.pending) {
-      clearTimeout(this.pending.timer); this.pending.reject(new Error("monitor_unavailable")); this.pending = undefined;
+      this.pending.cancel(); this.pending.reject(new Error("monitor_unavailable")); this.pending = undefined;
     }
     void this.close();
   }
@@ -127,11 +142,11 @@ export class NativeCollector {
     let reply: unknown;
     try { reply = JSON.parse(this.buffer.subarray(0, end).toString("utf8")); } catch { this.fail(); return; }
     this.buffer = Buffer.alloc(0);
-    const pending = this.pending; this.pending = undefined; clearTimeout(pending.timer); pending.resolve(reply);
+    const pending = this.pending; this.pending = undefined; pending.cancel(); pending.resolve(reply);
   }
   private response(): Promise<unknown> {
     return new Promise((resolve, reject) => {
-      this.pending = { resolve, reject, timer: setTimeout(() => this.fail(), 8000) };
+      this.pending = { resolve, reject, cancel: deadline(8000, () => this.fail()) };
     });
   }
   private async start(): Promise<void> {
@@ -176,7 +191,7 @@ export class NativeCollector {
   close(): Promise<void> {
     if (this.closedPromise) return this.closedPromise;
     this.closed = true;
-    if (this.pending) { clearTimeout(this.pending.timer); this.pending.reject(new Error("monitor_closed")); this.pending = undefined; }
+    if (this.pending) { this.pending.cancel(); this.pending.reject(new Error("monitor_closed")); this.pending = undefined; }
     const child = this.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
     this.closedPromise = new Promise(resolve => {
@@ -231,8 +246,8 @@ export async function openSharedGpu(signal: AbortSignal): Promise<StatusReader> 
   return openPanelReader(signal);
 }
 
-// On macOS the uptime clock stops during sleep. Treat a wall-clock correction
-// conservatively too: neither a suspended request nor its subscription is fresh.
+// A wall-clock correction relative to the monotonic clock. Sleep itself is caught
+// by the missed-period checks: libuv's monotonic clock counts sleep on macOS.
 function clockChanged(offset: number): boolean {
   return Math.abs(Date.now() - performance.now() - offset) > 100;
 }
@@ -243,7 +258,7 @@ export class GpuCollector {
   private stopped = false;
   private failed = false;
   private active?: Promise<SourceState>;
-  private pending?: { resolve: (source: SourceState) => void; timer: NodeJS.Timeout };
+  private pending?: { resolve: (source: SourceState) => void; cancel: () => void };
   private controller?: AbortController;
   private pollId = 0;
   private output = "";
@@ -317,7 +332,7 @@ export class GpuCollector {
     if (open) {
       const controller = this.controller = new AbortController();
       return new Promise<SourceState>(resolve => {
-        this.pending = { resolve, timer: setTimeout(() => this.fail(), 5000) };
+        this.pending = { resolve, cancel: deadline(5000, () => this.fail()) };
         void this.sharedSample(open, controller.signal).then(source => {
           if (!controller.signal.aborted) this.finish(source);
         }).catch(() => { if (!controller.signal.aborted) this.fail(); });
@@ -343,7 +358,7 @@ export class GpuCollector {
       });
     }
     return new Promise<SourceState>(resolve => {
-      this.pending = { resolve, timer: setTimeout(() => this.fail(), 5000) };
+      this.pending = { resolve, cancel: deadline(5000, () => this.fail()) };
       if (reuse) this.child!.stdin!.write("?");
     });
   }
@@ -379,10 +394,10 @@ export class GpuCollector {
 
   private finish(source: SourceState): void {
     if (!this.pending) return;
-    const { timer, resolve } = this.pending;
+    const { cancel, resolve } = this.pending;
     this.pending = undefined;
     this.controller = undefined;
-    clearTimeout(timer);
+    cancel();
     this.output = "";
     this.bytes = 0;
     if (this.child?.pid) source.observerPids.push(this.child.pid);

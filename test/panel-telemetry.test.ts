@@ -140,6 +140,25 @@ it.each(["close", "timeout"])("cancels a stuck shared GPU window on %s and ignor
   await reader.close();
 });
 
+it("keeps a shared GPU window alive across a suspension, then discards it and starts fresh", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const deliveries: Array<(value: unknown) => void> = [];
+  let opened = 0;
+  const reader = new GpuCollector(async () => ({ pid: 120 + ++opened, close: async () => {},
+    read: () => new Promise(resolve => { deliveries.push(resolve); }) }));
+  const pending = reader.sample();
+  await vi.advanceTimersByTimeAsync(0);
+  suspend(30_000);
+  await vi.advanceTimersByTimeAsync(5000);
+  deliveries[0]!({ deviceActivePct: 95 });
+  expect((await pending).reason).toBe("gpu_discontinuity");
+  const next = reader.sample();
+  await vi.advanceTimersByTimeAsync(0);
+  deliveries[1]!({ deviceActivePct: 40 });
+  expect(await next).toMatchObject({ status: "measured", metrics: { deviceActivePct: 40 }, observerPids: [process.pid, 122] });
+  await reader.close();
+});
+
 it("keeps shared GPU failures local without retrying or exposing diagnostics", async () => {
   let attempts = 0;
   const reader = new GpuCollector(async () => { attempts++; throw Error("SECRET_SENTINEL"); });
@@ -159,10 +178,10 @@ it("keeps guest clock metadata and truncates containers without exposing cgroup 
   expect(JSON.stringify(source)).not.toContain("SECRET_SENTINEL");
 });
 
-async function interpreter(reply: string): Promise<string> {
+async function interpreter(reply: string, delayMs = 0): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "panel-monitor-")); directories.push(directory);
   const file = join(directory, "observer");
-  await writeFile(file, `#!/usr/bin/env node\nprocess.stdout.write('{"version":1,"ready":true}\\n');\nprocess.stdin.on('data', () => process.stdout.write(${JSON.stringify(reply)}));\n`);
+  await writeFile(file, `#!/usr/bin/env node\nprocess.stdout.write('{"version":1,"ready":true}\\n');\nprocess.stdin.on('data', () => setTimeout(() => process.stdout.write(${JSON.stringify(reply)}), ${delayMs}));\n`);
   await chmod(file, 0o700);
   return file;
 }
@@ -174,6 +193,26 @@ it.each([["malformed", "not json SECRET_SENTINEL\n"], ["oversized", "x".repeat(2
     expect(source.status).toBe("unavailable");
     expect(JSON.stringify(source)).not.toContain("SECRET_SENTINEL");
     expect((await collector.sample("processes")).status).toBe("unavailable");
+  } finally { await collector.close(); }
+});
+
+// A host suspension reaches a pending deadline as a late callback: the monotonic clock jumps past it.
+function suspend(ms: number): void {
+  const now = performance.now.bind(performance);
+  vi.spyOn(performance, "now").mockImplementation(() => now() + ms);
+}
+
+it.each([[30_000, "measured"], [0, "unavailable"]])("after a %i ms suspension, a native request in flight is %s", async (gap, status) => {
+  const collector = new NativeCollector({ python: await interpreter(JSON.stringify(nativeReply()) + "\n", 300) });
+  try {
+    expect((await collector.sample("processes")).status).toBe("measured");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const next = collector.sample("processes");
+    while (!collector.busy) await new Promise(resolve => setImmediate(resolve));
+    if (gap) suspend(gap);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect((await next).status).toBe(status);
+    expect((await collector.sample("processes")).status).toBe(status);
   } finally { await collector.close(); }
 });
 
