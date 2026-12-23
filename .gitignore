@@ -10,3 +10,5 @@ skills/mlx-graph-axi/evals/results/
 .env.*
 !.env.example
 .DS_Store
+test-results/
+playwright-report/

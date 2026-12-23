@@ -1,5 +1,4 @@
 """Opt-in diagnostic snapshots. No subprocesses or polling inside pass timers."""
-import ctypes
 import json
 import os
 import time
@@ -7,16 +6,10 @@ from pathlib import Path
 from contextlib import contextmanager
 
 from process_commands import CommandReader
+from process_sampler import ProcessSampler, RusageInfo
 from vm_activity import VmCapture
 
 
-class RusageInfo(ctypes.Structure):
-    # rusage_info_v6, sys/resource.h: UUID followed by counters and reserved slots.
-    _fields_ = [("uuid", ctypes.c_uint8 * 16), ("c", ctypes.c_uint64 * 72)]
-
-
-class Timebase(ctypes.Structure):
-    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
 
 def process_deltas(before, after, worker_pid, timed_start, timed_end):
@@ -57,23 +50,14 @@ class Capture:
     def __init__(self, path):
         self.path = Path(path)
         self.pid = os.getpid()
-        self.lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-        self.lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        self.lib.proc_listallpids.restype = ctypes.c_int
-        self.lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-        self.lib.proc_pid_rusage.restype = ctypes.c_int
-        self.lib.proc_name.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-        self.lib.proc_name.restype = ctypes.c_int
-        tb = Timebase()
-        if ctypes.CDLL("/usr/lib/libSystem.dylib").mach_timebase_info(ctypes.byref(tb)) != 0 or not tb.denom:
-            raise RuntimeError("process activity: unavailable Mach timebase")
-        self.ns_per_tick = tb.numer / tb.denom
+        self.sampler = ProcessSampler()
         self.anchor_ns = time.perf_counter_ns()
         self.wall_ns = time.time_ns()
         self.vm = VmCapture() if os.environ.get("MLX_GRAPH_AXI_VM_COLIMA") == "1" else None
         try:
             self.initial = self.snapshot()
-            self.command_reader = CommandReader(self.lib, RusageInfo)
+            # Keep metadata initialization after the initial counter snapshot.
+            self.sampler.command_reader = CommandReader(self.sampler.lib, RusageInfo)
             self.command_metadata = {}
             self.initial_metadata_ms = self.collect_metadata(self.initial)
         except BaseException:
@@ -90,37 +74,11 @@ class Capture:
             for pid, row in snapshot["processes"].items():
                 key = (pid, row["startId"])
                 if key not in self.command_metadata:
-                    self.command_metadata[key] = self.command_reader.read(pid, row["startId"])
+                    self.command_metadata[key] = self.sampler.metadata(pid, row["startId"])
         return (time.perf_counter_ns() - start) / 1e6
 
     def snapshot(self):
-        start = time.perf_counter_ns()
-        capacity = self.lib.proc_listallpids(None, 0) + 256
-        if capacity <= 256:
-            raise RuntimeError("process activity: cannot enumerate processes")
-        pids = (ctypes.c_int * capacity)()
-        count = self.lib.proc_listallpids(pids, ctypes.sizeof(pids))
-        if count <= 0:
-            raise RuntimeError("process activity: process enumeration failed")
-        rows, unreadable = {}, []
-        for pid in pids[:min(count, capacity)]:
-            if pid <= 0:
-                continue
-            info = RusageInfo()
-            t0 = time.perf_counter_ns()
-            result = self.lib.proc_pid_rusage(pid, 6, ctypes.byref(info))
-            t1 = time.perf_counter_ns()
-            if result != 0:
-                unreadable.append(pid)
-                continue
-            c = info.c
-            rows[pid] = {
-                "startId": str(c[8]), "atNs": (t0 + t1) // 2,
-                "cpuNs": (c[0] + c[1]) * self.ns_per_tick,
-                "readBytes": c[16], "writeBytes": c[17], "pageins": c[4],
-            }
-        result = {"startNs": start, "endNs": time.perf_counter_ns(), "listed": min(count, capacity),
-                  "truncated": count >= capacity, "unreadablePids": unreadable, "processes": rows}
+        result = self.sampler.snapshot()
         if self.vm:
             result["vm"] = self.vm.snapshot()
         return result

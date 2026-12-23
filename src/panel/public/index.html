@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Session instruments · mlx-graph-axi</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#overview">Skip to instruments</a>
+  <header class="masthead">
+    <div><p class="product">mlx-graph-axi / read-only panel</p><h1>Session instruments</h1></div>
+    <div class="connection"><strong id="connection" role="status">Connecting</strong><span id="data-age">Awaiting a snapshot</span><span id="observer-active">Observer state unknown</span></div>
+    <div class="actions"><button id="pause" type="button" disabled>Pause display</button><button id="export" type="button" disabled>Export JSON</button></div>
+  </header>
+  <div class="notice"><strong>Observation is not isolation.</strong> Monitoring may affect timings. This panel cannot run benchmarks or control processes.</div>
+  <p id="message" class="message" role="status" hidden></p>
+  <main>
+    <section id="overview" aria-labelledby="overview-title" tabindex="-1">
+      <div class="section-heading"><h2 id="overview-title">Live host instruments</h2><p>Shared ten-minute window. Breaks mean missing evidence, not zero.</p></div>
+      <div id="charts" class="instruments"></div>
+      <h3 class="health-heading">Observer health</h3>
+      <p class="meta">Freshness updates while the display is paused. Expand Sources for observer PIDs and coverage.</p>
+      <ul id="observer-health" aria-label="Observer health"></ul>
+      <details class="source-register"><summary>Sources &amp; observer contribution</summary><div id="sources"></div></details>
+    </section>
+    <section id="profile-section" aria-labelledby="profile-title">
+      <div class="section-heading"><h2 id="profile-title">Recorded forward profile</h2><button type="button" id="load-profile" disabled>Load saved profile</button></div>
+      <p>Uncoordinated host timings, not kernel times. MLX allocator bytes come from a separate pass and do not measure host RSS.</p>
+      <div id="profile-data" role="status">Load profile.json from the session directory. Profiles are independent of gate runs.</div>
+    </section>
+    <section aria-labelledby="dependency-title">
+      <div class="section-heading"><h2 id="dependency-title">Recorded computation graph</h2><button type="button" id="inspect-capture" disabled>Inspect capture</button></div>
+      <p>Consumer → dependency. Numbers identify nodes in this capture only. The graph shows neither execution order nor runtime costs.</p>
+      <fieldset id="dependency-view" aria-label="Visible dependencies" disabled>Start the panel with --show-capture and a saved bundle to inspect its outputs.</fieldset>
+    </section>
+    <section aria-labelledby="process-title">
+      <div class="section-heading"><h2 id="process-title">Host processes</h2><p>100% CPU is one logical core; values can exceed 100%.</p></div>
+      <div class="toolbar"><label>Filter sanitized identity <input id="process-filter" type="search" placeholder="Name, command or PID" autocomplete="off"></label><label class="check"><input id="show-observers" type="checkbox" checked> Include observer processes</label></div>
+      <p id="process-coverage" class="meta">Awaiting process coverage</p>
+      <div class="table-scroll" role="region" aria-label="Host process ranking" tabindex="0"><table><caption class="visually-hidden">Current host process ranking, not historical chart inventories</caption><thead><tr><th scope="col" aria-sort="none"><button data-sort="name">Identity</button></th><th scope="col" aria-sort="descending"><button data-sort="cpuPct">CPU %</button></th><th scope="col" aria-sort="none"><button data-sort="readBytesPerSec">Read B/s</button></th><th scope="col" aria-sort="none"><button data-sort="writeBytesPerSec">Write B/s</button></th><th scope="col">Interval</th></tr></thead><tbody id="process-rows"></tbody></table></div>
+    </section>
+    <section aria-labelledby="guest-title">
+      <div class="section-heading"><h2 id="guest-title">Colima guest</h2><p>Guest counters have their own clock and coverage. No host subtraction.</p></div>
+      <p id="guest-status" class="meta">Awaiting guest source</p><div id="guest-metrics"></div>
+      <div class="table-scroll" role="region" aria-label="Guest containers" tabindex="0"><table><caption class="visually-hidden">Latest guest container observations</caption><thead><tr><th scope="col">Container</th><th scope="col">CPU %</th><th scope="col">Read B/s</th><th scope="col">Write B/s</th><th scope="col">Memory bytes</th></tr></thead><tbody id="container-rows"></tbody></table></div>
+    </section>
+    <section aria-labelledby="sessions-title">
+      <div class="section-heading"><h2 id="sessions-title">Recorded benchmark evidence</h2><p>Historical outcomes, separate from live system readings.</p></div>
+      <div class="evidence-layout"><aside aria-label="Session selection"><p id="session-availability">Loading persisted gate sessions</p><div id="session-list"></div><div class="actions"><button id="sessions-first" type="button" hidden>First page</button><button id="sessions-more" type="button" hidden>Next page</button></div></aside><div><h3 id="selected-title">No session selected</h3><p id="session-summary">Only persisted repeatability gates appear here, not standalone benchmarks.</p><ul id="session-warnings" class="warnings"></ul>
+        <fieldset id="run-admin" disabled>
+          <legend>Manage this view</legend>
+          <div class="toolbar">
+            <label>Filter graph <input id="run-graph" type="search" maxlength="128" autocomplete="off"></label>
+            <label>Run device <select id="run-device"><option value="">All devices</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>
+            <label>Run status <select id="run-status"><option value="">All statuses</option><option>pending</option><option>completed</option><option>failed</option></select></label>
+            <button id="reset-runs" type="button">Reset filters</button>
+          </div>
+          <p class="meta" id="pin-count" role="status"></p>
+          <div class="actions">
+            <button id="clear-pins" type="button" disabled>Clear pins</button>
+            <button id="export-pins" type="button" disabled>Export pinned JSON</button>
+          </div>
+        </fieldset>
+        <div class="table-scroll" role="region" aria-label="Recorded runs" tabindex="0"><table><caption class="visually-hidden">Select a run to inspect activity evidence</caption><thead><tr><th scope="col">Graph / device / round</th><th scope="col">Outcome</th><th scope="col">Median ms</th><th scope="col">p95 ms</th><th scope="col">Host GHz / IPC</th></tr></thead><tbody id="run-rows"></tbody></table></div><section id="run-detail" aria-label="Selected run evidence" aria-live="polite"><p>Select a run to load its activity evidence.</p></section></div></div>
+    </section>
+  </main>
+  <footer>Read-only local observations. Correlation does not establish the cause of a slowdown. <span id="truncation"></span></footer>
+</body>
+</html>

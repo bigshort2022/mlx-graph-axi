@@ -1,8 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { pythonCandidates } from "./python.js";
 import { fileURLToPath } from "node:url";
 import type { Graph } from "../graph/input.js";
+import { isDiff, isTrace, type DiffRequest, type DiffResult, type TraceRequest, type TraceResult } from "./evidence.js";
+import { isProfile, type Profile, type ProfileRequest } from "./profile.js";
+import { isTopology, type Topology, type TopologyRequest } from "./topology.js";
 import { AxiError } from "../output/errors.js";
 
 export type Runtime = {
@@ -69,11 +72,13 @@ export type Coordinate = { gpuAxi: string; wait: number; purpose: string };
 
 type ProbeRequest = { action: "probe" };
 type BenchRequest = { action: "bench"; graph: Graph; device: Device; steps: number; coordinate?: Coordinate };
-type Request = ProbeRequest | BenchRequest;
+type Request = ProbeRequest | BenchRequest | TraceRequest | DiffRequest | ProfileRequest | TopologyRequest;
 
 const version = 2;
-const worker = fileURLToPath(new URL("./graph.py", import.meta.url));
-const packagePython = fileURLToPath(new URL("../../.venv/bin/python", import.meta.url));
+const scripts = {
+  probe: "graph.py", bench: "graph.py", trace: "trace.py", profile: "profiling.py",
+  diff: "graph_diff.py", topology: "graph_diff.py",
+};
 const maxPipeBytes = 64 * 1024;
 const deadlineMs = 30_000;
 /** gpu-axi claim with automatic calibration (15 s helper watchdog), RAM gate, and release. */
@@ -86,18 +91,27 @@ export function workerDeadlineMs(request: Request): number {
     : deadlineMs;
 }
 
+function offline(action: Request["action"]): boolean {
+  return action === "diff" || action === "topology";
+}
+
 function suggestion(action: Request["action"], paths: string[]): string {
+  if (action === "diff") return "Check the two matching revision bundles and select a standard-library Python interpreter with --python.";
+  if (action === "topology") return "Select a supported v1 capture directory and a standard-library Python interpreter.";
+  if (action === "profile") return "Check Python 3.12, MLX 0.32.5, the selected device and workload dependencies.";
+  if (action === "trace") return "Check the workload, selected device and Python 3.12 environment with MLX 0.32.5. Use a fresh --out directory.";
   const command = action === "probe" ? "doctor" : "bench";
+  const worker = fileURLToPath(new URL("./graph.py", import.meta.url));
   return `For ${action} (mlx-graph-axi ${command}), check Python ${paths.map(path => JSON.stringify(path)).join(" or ")} and worker ${JSON.stringify(worker)}; run uv sync in the package/project or select a working interpreter with --python or MLX_GRAPH_AXI_PYTHON.`;
 }
 
 async function selectPython(explicit: string | undefined, action: Request["action"]): Promise<string> {
-  if (process.platform !== "darwin" || process.arch !== "arm64") {
-    throw new AxiError("Native MLX requires macOS arm64.", `Run mlx-graph-axi ${action === "probe" ? "doctor" : "bench"} on Apple Silicon; inspect works without MLX.`);
+  if (!offline(action) && (process.platform !== "darwin" || process.arch !== "arm64")) {
+    throw new AxiError("Native MLX requires macOS arm64.", `Run mlx-graph-axi ${action === "probe" ? "doctor" : action} on Apple Silicon; inspect works without MLX.`);
   }
   const configured = explicit ?? process.env.MLX_GRAPH_AXI_PYTHON;
   if (configured !== undefined) return configured;
-  const candidates = [...new Set([packagePython, resolve(".venv/bin/python")])];
+  const candidates = pythonCandidates();
   for (const path of candidates) {
     try {
       if ((await stat(path)).isFile()) return path;
@@ -108,7 +122,7 @@ async function selectPython(explicit: string | undefined, action: Request["actio
       }
     }
   }
-  throw new AxiError("No Python interpreter found for MLX.", suggestion(action, candidates));
+  throw new AxiError(`No Python interpreter found for ${action}.`, suggestion(action, candidates));
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -176,13 +190,19 @@ function isBenchmark(value: unknown, request: BenchRequest): value is Benchmark 
 
 export function runWorker(python: string, request: ProbeRequest, timeoutMs?: number): Promise<Runtime>;
 export function runWorker(python: string, request: BenchRequest, timeoutMs?: number): Promise<Benchmark>;
-export async function runWorker(python: string, request: Request, timeoutMs = Infinity): Promise<Runtime | Benchmark> {
+export function runWorker(python: string, request: TraceRequest, timeoutMs?: number): Promise<TraceResult>;
+export function runWorker(python: string, request: DiffRequest, timeoutMs?: number): Promise<DiffResult>;
+export function runWorker(python: string, request: ProfileRequest, timeoutMs?: number): Promise<Profile>;
+export function runWorker(python: string, request: TopologyRequest, timeoutMs?: number): Promise<Topology>;
+export async function runWorker(python: string, request: Request, timeoutMs = Infinity): Promise<Runtime | Benchmark | TraceResult | DiffResult | Profile | Topology> {
   const failure = (message: string) => new AxiError(`MLX ${request.action}: ${message}`, suggestion(request.action, [python]));
   let child: ChildProcessWithoutNullStreams;
   let payload: string;
   try {
     payload = JSON.stringify({ version, ...request });
-    child = spawn(python, ["-B", worker], { stdio: ["pipe", "pipe", "pipe"] });
+    const worker = fileURLToPath(new URL(scripts[request.action], import.meta.url));
+    const flags = offline(request.action) ? ["-I", "-S", "-B"] : ["-B"];
+    child = spawn(python, [...flags, worker], { stdio: ["pipe", "pipe", "pipe"] });
   } catch (error) {
     throw failure(String(error));
   }
@@ -206,11 +226,13 @@ export async function runWorker(python: string, request: Request, timeoutMs = In
 
     function collect(pipe: typeof child.stdout, name: string): Buffer[] {
       const chunks: Buffer[] = [];
+      // Offline projections can include up to 50,000 slots or 600 detailed changes.
+      const cap = offline(request.action) && name === "stdout" ? 4 * 1024 * 1024 : maxPipeBytes;
       let total = 0;
       pipe.on("error", (error: Error) => abort(`${name}: ${error.message}`));
       pipe.on("data", (chunk: Buffer) => {
         total += chunk.length;
-        if (total > maxPipeBytes) abort(`${name} exceeded the worker output limit`);
+        if (total > cap) abort(`${name} exceeded the worker output limit`);
         else chunks.push(chunk);
       });
       return chunks;
@@ -224,7 +246,8 @@ export async function runWorker(python: string, request: Request, timeoutMs = In
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      const diagnostics = Buffer.concat(stderr).toString("utf8").trim();
+      // Evidence readers and native profilers may emit raw artifact or tensor diagnostics.
+      const diagnostics = request.action === "bench" || request.action === "probe" ? Buffer.concat(stderr).toString("utf8").trim() : "";
       const fail = (message: string) => reject(failure(diagnostics ? `${message}: ${diagnostics}` : message));
       let reply: unknown;
       try {
@@ -249,12 +272,38 @@ export async function runWorker(python: string, request: Request, timeoutMs = In
         resolve(reply.result);
       } else if (request.action === "bench" && isBenchmark(reply.result, request)) {
         resolve(reply.result);
+      } else if (request.action === "profile" && isProfile(reply.result) &&
+        request.device === reply.result.device && request.workload === reply.result.workload &&
+        (request.workload !== "gcn" || request.sha256 === reply.result.input)) {
+        resolve(reply.result);
+      } else if (request.action === "topology" && isTopology(reply.result)) {
+        resolve(reply.result);
+      } else if (request.action === "trace" && isTrace(reply.result, request)) {
+        resolve(reply.result);
+      } else if (request.action === "diff" && isDiff(reply.result, request.limit)) {
+        resolve(reply.result);
       } else {
         fail("invalid worker response (unexpected result fields)");
       }
     });
     child.stdin.end(payload);
   });
+}
+
+export async function compareBundles(python: string | undefined, before: string, after: string, limit: number): Promise<DiffResult> {
+  return runWorker(await selectPython(python, "diff"), { action: "diff", before, after, limit });
+}
+
+export async function captureTrace(python: string | undefined, request: TraceRequest): Promise<TraceResult> {
+  return runWorker(await selectPython(python, "trace"), request);
+}
+
+export async function readTopology(python: string | undefined, directory: string, identity?: TopologyRequest["identity"]): Promise<Topology> {
+  return runWorker(await selectPython(python, "topology"), { action: "topology", directory, identity });
+}
+
+export async function runProfile(python: string | undefined, request: ProfileRequest): Promise<Profile> {
+  return runWorker(await selectPython(python, "profile"), request);
 }
 
 export async function probeRuntime(python?: string): Promise<Runtime> {

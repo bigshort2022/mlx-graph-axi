@@ -12,6 +12,21 @@ Default stdout is TOON with bounded diagnostics and parameterized next steps; `-
 
 The development gate explicitly requests a [process-activity sidecar](process-activity.md) using `MLX_GRAPH_AXI_ACTIVITY_PATH`. This is opt-in diagnostic instrumentation; it does not change the normal public output.
 
+## Workload discovery and tracing
+
+The [workload contract](workloads.md) defines the new commands, artifacts, limits and comparison rules. Workload discovery is independent of local runtime availability. Existing `inspect` and `bench` keep their graph-path syntax, defaults and output. A filename such as `attention` remains a filename.
+
+- `workloads [--json]` lists built-in workload IDs, accepted inputs, operations and devices without probing the host.
+- `trace gcn <path>|--fixture --device cpu|gpu --out <new-directory>` captures one untimed GCN forward.
+- `trace attention --fixture --device gpu --out <new-directory>` captures one synthetic causal attention forward.
+- `diff <before-directory> <after-directory> [--limit 0..100]` compares local revision bundles; default 20 details per category. Both changed and unchanged comparisons succeed. Missing, unsupported or incompatible evidence fails.
+
+`trace` and `diff` accept `--python` using the existing selection rules. All three accept `--json`, `--full` and `--help`. Help, home and discovery never initiate capture. In addition to the existing exit rules, unsupported workload/operation combinations are usage errors; a supported but unavailable device is a runtime error. No automatic retry, fallback or overwrite.
+
+## Forward profiling
+
+`profile gcn <path>|--fixture --device cpu|gpu` and `profile attention --fixture --device gpu` accept `--python`, `--json`, `--full` and `--help`. See [diagnostic profile v1](workloads.md#diagnostic-profile-v1). Five uncoordinated host build and evaluation/wait samples follow warm-up. MLX allocator observations use a separate untimed pass. Profiles never write files implicitly, start the panel, label GPU contention, or replace benchmark data.
+
 ## GPU coordination: `bench --coordinate`
 
 This implements the consumer contract in the `gpu-axi` design, section 13.2. `--coordinate` (boolean, default off) brackets the run with `gpu-axi` on the same Mac. Without it, `bench` neither looks for nor runs `gpu-axi`, and its output is unchanged.
@@ -38,3 +53,11 @@ It never passes `--allow-contended` or `--no-auto-calibrate`, so it inherits aut
 TOON prints them directly after `timing[1]`. GPU: `gpuLease[1]{label,otherGpuPct,ownGpuMs,durationMs,id}`, `gpuLeaseReasons[N]`, `gpuLeaseTopOther[N]{pid,process,port,gpuMs}`, then `gpuLeaseAdmission: <label>` and `gpuLeaseCalibration: <result|null>`. CPU: `gpuAdmission[1]{label,admitted,otherGpuPct,ram,attribution}`, `gpuAdmissionReasons[N]`, `gpuAdmissionTopOther[N]{pid,process,port,gpuMs}`.
 
 **Labels are conditions, not verdicts.** `contended` or `unknown` exits 0 with timings and the label. When the label is not `clean`, the help starts with `gpu-axi status`, then the same bench command with `--coordinate` (GPU adds `--wait 60`). Compare only `clean` results. `clean` means no measured other GPU time above `gpu-axi`'s limit; it does not mean no other GPU work.
+
+## Session panel: `panel`
+
+`panel` opens a ready, read-only loopback browser view; `--no-open` prints its URL instead. `--port` is 0 (automatic) or 1024–65535. `--session-dir` selects existing gate and profile evidence; the default `.corpus/gate` may be absent. `--show-capture` requires an explicit `--session-dir` containing the v1 bundle itself, read once by standard-library Python at startup. `--python` uses normal interpreter selection for optional native process observation; `--vm` observes an already-running Colima guest. No system or benchmark controls are exposed.
+
+`--json` prints one startup object (`url`, `pid`, `sources`, `sessionDirectoryAvailable`), then keeps the foreground server alive. The fragment capability in the URL is sensitive. Diagnostics go to stderr; Ctrl-C shuts down the server and its owned observers. Closing a browser tab does not exit the command. Browser launch failure leaves the URL usable.
+
+CPU/memory sampling does not require Python. Missing native/GPU/guest sensors appear unavailable, not idle. Historical sessions without a final report have unknown execution state. Monitoring may affect benchmark timings and never overrides gate rules. Full limits, authentication and data semantics: [Session administration panel](session-panel.md).

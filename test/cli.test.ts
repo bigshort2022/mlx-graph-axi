@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Profile } from "../src/worker/profile.js";
 import { ADMITTED, fakeGpuAxi, HOST_CPU, LEASE_SUMMARY, RUNTIME } from "./coordination-fixtures.js";
 
 const bin = fileURLToPath(new URL("../bin/mlx-graph-axi.js", import.meta.url));
@@ -37,6 +39,19 @@ function run(...args: string[]) {
   return runWith({}, ...args);
 }
 
+function fakePython(dir: string, reply: object) {
+  const path = join(dir, "python double");
+  const output = JSON.stringify(reply).replaceAll("'", "'\\''");
+  writeFileSync(path, `#!/bin/sh
+dir="\${0%/*}"
+cat > "$dir/request.json"
+printf x >> "$dir/calls"
+printf '%s\\n' '${output}'
+`);
+  chmodSync(path, 0o700);
+  return path;
+}
+
 describe("standalone CLI", () => {
   it("shows live unavailability without failing the home view", () => {
     const result = run("--json");
@@ -44,7 +59,7 @@ describe("standalone CLI", () => {
     expect(result.json()).toMatchObject({ runtimeStatus: "unavailable" });
   });
 
-  it.each([[], ["doctor"], ["inspect"], ["bench"]])("provides help with no interpreter: %s", (...command) => {
+  it.each([[], ["doctor"], ["inspect"], ["bench"], ["workloads"], ["trace"], ["diff"], ["profile"]])("provides help with no interpreter: %s", (...command) => {
     const result = run(...command, "--help");
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("flags[");
@@ -76,6 +91,73 @@ describe("standalone CLI", () => {
     expect(result.json()).toMatchObject({ error: expect.any(String), suggestion: expect.any(String) });
   });
 
+  it("discovers operation-specific support without a Python interpreter", () => {
+    const result = run("workloads", "--json");
+    expect(result.status).toBe(0);
+    expect(result.json().workloads).toEqual([
+      { id: "attention", inputs: ["fixture"], operations: ["trace", "profile"], devices: ["gpu"] },
+      { id: "gcn", inputs: ["fixture", "graph.json"], operations: ["inspect", "bench", "trace", "profile"], devices: ["cpu", "gpu"] },
+    ]);
+    expect(run("workloads").stdout).toContain("workloads[2]{id,inputs,operations,devices}:");
+  });
+
+  it("rejects invalid profile operands and flags before file or worker I/O", () => {
+    const dir = tempDir();
+    const python = fakePython(dir, { version: 2, ok: false, error: "worker must not run" });
+    for (const args of [
+      [],
+      ["unknown", "/missing", "--device", "cpu"],
+      ["attention", "--fixture", "--device", "cpu"],
+      ["attention", "/missing", "--device", "gpu"],
+      ["attention", "--fixture", "/missing", "--device", "gpu"],
+      ["attention", "--device", "gpu"],
+      ["gcn", "/missing"],
+      ["gcn", "--fixture"],
+      ["gcn", "--device", "cpu"],
+      ["gcn", "--fixture", "/missing", "--device", "cpu"],
+      ["gcn", "/missing", "/also-missing", "--device", "cpu"],
+      ["gcn", "/missing", "--device", "metal"],
+      ["gcn", "/missing", "--device", "cpu", "--python="],
+      ["gcn", "/missing", "--device", "cpu", "--out", "x"],
+      ["gcn", "/missing", "--device", "cpu", "--steps", "5"],
+      ["gcn", "/missing", "--device", "cpu", "--coordinate"],
+      ["gcn", "/missing", "--device", "cpu", "--wait", "0"],
+      ["gcn", "/missing", "--device", "cpu", "--fixture=false"],
+    ]) {
+      const result = runWith({ MLX_GRAPH_AXI_PYTHON: python }, "profile", ...args, "--json");
+      expect(result.status, args.join(" ")).toBe(2);
+      expect(result.json()).toMatchObject({ error: expect.any(String), suggestion: expect.any(String) });
+      expect(result.json()).not.toHaveProperty("profile");
+    }
+    expect(existsSync(join(dir, "request.json"))).toBe(false);
+  });
+
+  it("reports unavailable profile runtime without fabricated samples", () => {
+    for (const args of [
+      ["gcn", "--fixture", "--device", "cpu"],
+      ["attention", "--fixture", "--device", "gpu"],
+    ]) {
+      const result = run("profile", ...args, "--json");
+      expect(result.status).toBe(1);
+      expect(result.json()).toMatchObject({ error: expect.any(String), suggestion: expect.any(String) });
+      expect(result.json()).not.toHaveProperty("profile");
+      expect(result.json()).not.toHaveProperty("samples");
+    }
+  });
+
+  it("keeps a workload name valid as a graph path", () => {
+    const cwd = tempDir();
+    writeFileSync(join(cwd, "attention"), readFileSync(fixture));
+    for (const command of ["inspect", "bench"]) {
+      const result = spawnSync(process.execPath, [bin, command, "attention", "--json"], {
+        cwd, encoding: "utf8", env: { ...process.env, MLX_GRAPH_AXI_PYTHON: noPython }, timeout: 5000,
+      });
+      const data = JSON.parse(result.stdout);
+      if (command === "inspect") expect(data.benchmarkEligible).toBe(true);
+      else expect(data.error).toMatch(/MLX|arm64/);
+    }
+  });
+
   it("diagnoses missing runtime without fabricating timings", () => {
     const result = run("doctor", "--json");
     expect(result.status).toBe(1);
@@ -83,6 +165,123 @@ describe("standalone CLI", () => {
     const bench = run("bench", "--fixture", "--json");
     expect(bench.status).toBe(1);
     expect(bench.json()).not.toHaveProperty("medianMs");
+  });
+});
+
+describe.skipIf(!native)("profile output and selection", () => {
+  const graphBytes = readFileSync(fixture);
+  const graph = JSON.parse(graphBytes.toString("utf8"));
+  const profile: Profile = {
+    version: 1, workload: "gcn", device: "cpu", mlx: "0.32.5",
+    revision: "a".repeat(64), input: createHash("sha256").update(graphBytes).digest("hex"),
+    recordedAt: "2026-12-19T01:02:03Z",
+    samples: Array.from({ length: 5 }, (_, index) => ({ buildNs: 1000 + index, evalWaitNs: 2000 + index })),
+    memory: {
+      baselineBytes: 100, peakBytes: 160, aboveBaselineBytes: 60, heldBytes: 140,
+      releasedActiveBytes: 104, releasedCacheBytes: 32,
+    },
+  };
+
+  it("profiles an eligible GCN file with its raw-byte identity on the selected device", () => {
+    const dir = tempDir();
+    const path = join(dir, "graph file.json");
+    const customGraph = { ...graph, node_features: [[2], [3], [4], [5]] };
+    const bytes = JSON.stringify(customGraph, null, 2) + "\n";
+    writeFileSync(path, bytes);
+    const input = createHash("sha256").update(bytes).digest("hex");
+    const expected = { ...profile, input, device: "gpu" };
+    const python = fakePython(dir, { version: 2, ok: true, result: expected });
+    const result = run("profile", "gcn", path, "--device", "gpu", "--python", python, "--full", "--json");
+    expect(result.status).toBe(0);
+    expect(result.json()).toEqual({ profile: expected, help: ["mlx-graph-axi panel --help"] });
+    expect(JSON.parse(readFileSync(join(dir, "request.json"), "utf8"))).toEqual({
+      version: 2, action: "profile", workload: "gcn", device: "gpu", graph: customGraph, sha256: input,
+    });
+  });
+
+  it("selects attention without a graph and preserves unavailable allocator evidence", () => {
+    const dir = tempDir();
+    const input = createHash("sha256").update('{"fixture":"causal-32x64-v1"}').digest("hex");
+    const expected = { ...profile, workload: "attention", device: "gpu", input, memory: null };
+    const python = fakePython(dir, { version: 2, ok: true, result: expected });
+    const args = ["profile", "attention", "--fixture", "--device", "gpu", "--python", python];
+    const result = run(...args, "--json");
+    expect(result.status).toBe(0);
+    expect(result.json()).toEqual({ profile: expected, help: ["mlx-graph-axi panel --help"] });
+    expect(JSON.parse(readFileSync(join(dir, "request.json"), "utf8"))).toEqual({
+      version: 2, action: "profile", workload: "attention", device: "gpu",
+    });
+    const toon = run(...args);
+    expect(toon.status).toBe(0);
+    expect(toon.stdout).toContain("workload: attention\ndevice: gpu");
+    expect(toon.stdout).toContain("memory: null");
+    expect(toon.stdout).not.toContain("baselineBytes");
+  });
+
+  it("reports source identity, timestamp, samples and allocator bytes in TOON", () => {
+    const dir = tempDir();
+    const python = fakePython(dir, { version: 2, ok: true, result: profile });
+    const result = runWith({ MLX_GRAPH_AXI_PYTHON: python }, "profile", "gcn", "--fixture", "--device", "cpu");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "request.json"), "utf8"))).toEqual({
+      version: 2, action: "profile", workload: "gcn", device: "cpu", graph, sha256: profile.input,
+    });
+    expect(result.stdout).toContain("version: 1\nworkload: gcn\ndevice: cpu\nmlx: 0.32.5");
+    expect(result.stdout).toContain(`revision: ${profile.revision}\ninput: ${profile.input}`);
+    expect(result.stdout).toContain('recordedAt: "2026-12-19T01:02:03Z"');
+    expect(result.stdout).toContain("samples[5]{buildNs,evalWaitNs}:\n  1000,2000\n  1001,2001\n  1002,2002\n  1003,2003\n  1004,2004");
+    expect(result.stdout).toContain("baselineBytes: 100\npeakBytes: 160\naboveBaselineBytes: 60\nheldBytes: 140\nreleasedActiveBytes: 104\nreleasedCacheBytes: 32");
+    expect(result.stdout).toContain("help[1]: mlx-graph-axi panel --help");
+    expect(result.stdout).not.toContain("medianMs");
+  });
+
+  it("rejects ineligible GCN inputs before starting Python", () => {
+    const dir = tempDir();
+    const input = join(dir, "no edges.json");
+    writeFileSync(input, JSON.stringify({ ...graph, edge_index: [[], []] }));
+    const python = fakePython(dir, { version: 2, ok: true, result: profile });
+    const result = run("profile", "gcn", input, "--device", "cpu", "--python", python, "--json");
+    expect(result.status).toBe(1);
+    expect(result.json().error).toMatch(/at least one edge/);
+    expect(result.json().suggestion).toContain("mlx-graph-axi inspect");
+    expect(result.json()).not.toHaveProperty("profile");
+    expect(existsSync(join(dir, "request.json"))).toBe(false);
+  });
+
+  it("does not fall back from an explicit unavailable interpreter to the environment", () => {
+    const dir = tempDir();
+    const python = fakePython(dir, { version: 2, ok: true, result: profile });
+    const result = runWith({ MLX_GRAPH_AXI_PYTHON: python },
+      "profile", "gcn", "--fixture", "--device", "cpu", "--python", noPython, "--json");
+    expect(result.status).toBe(1);
+    expect(result.json()).not.toHaveProperty("profile");
+    expect(existsSync(join(dir, "request.json"))).toBe(false);
+  });
+
+  it("does not retry another device after a worker refusal", () => {
+    const dir = tempDir();
+    const error = "profile unavailable (RuntimeError); no device fallback";
+    const python = fakePython(dir, { version: 2, ok: false, error });
+    const result = run("profile", "gcn", "--fixture", "--device", "gpu", "--python", python, "--json");
+    expect(result.status).toBe(1);
+    expect(result.json().error).toContain(error);
+    expect(result.json()).not.toHaveProperty("profile");
+    expect(JSON.parse(readFileSync(join(dir, "request.json"), "utf8")).device).toBe("gpu");
+    expect(readFileSync(join(dir, "calls"), "utf8")).toBe("x");
+  });
+
+  it.each([
+    { device: "cpu" },
+    { workload: "attention" },
+    { input: "b".repeat(64) },
+  ])("refuses profile evidence for another request: %s", change => {
+    const dir = tempDir();
+    const python = fakePython(dir, { version: 2, ok: true, result: { ...profile, device: "gpu", ...change } });
+    const result = run("profile", "gcn", "--fixture", "--device", "gpu", "--python", python, "--json");
+    expect(result.status).toBe(1);
+    expect(result.json().error).toContain("invalid worker response");
+    expect(result.json()).not.toHaveProperty("profile");
+    expect(readFileSync(join(dir, "calls"), "utf8")).toBe("x");
   });
 });
 
@@ -114,12 +313,6 @@ describe("coordinated bench contract", () => {
 });
 
 describe.skipIf(!native)("coordinated bench output", () => {
-  function fakePython(dir: string, reply: object) {
-    const path = join(dir, "python double");
-    writeFileSync(path, `#!/bin/sh\ncat > '${join(dir, "request.json")}'\nprintf '%s\\n' '${JSON.stringify(reply)}'\n`);
-    chmodSync(path, 0o700);
-    return path;
-  }
   const gpuResult = (extra: object) => ({
     version: 2, ok: true,
     result: { runtime: RUNTIME, usedDevice: "gpu", aggregation: "fused-auto", medianMs: 0.24, p95Ms: 0.31, samples: 3, seed: 7, hostCpu: HOST_CPU, ...extra },
