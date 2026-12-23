@@ -45,6 +45,45 @@ describe.skipIf(process.platform === "win32")("worker transport", () => {
     await expect(runWorker(path, { action: "probe" })).rejects.toThrow(/invalid.*response/i);
   });
 
+  it("rejects a worker returning an unchanged verdict without comparison evidence", async () => {
+    const path = replying({ version: 2, ok: true, result: { status: "unchanged" } });
+    await expect(runWorker(path, { action: "diff", before: "a", after: "b", limit: 20 }))
+      .rejects.toThrow(/unexpected result fields/);
+  });
+
+  it("rejects a profile from another graph or device even when the timings look valid", async () => {
+    const request = { action: "profile", workload: "gcn", device: "cpu", sha256: "a".repeat(64), graph } as const;
+    const profile = { version: 1, workload: "gcn", device: "cpu", mlx: "0.32.5", input: request.sha256,
+      revision: "b".repeat(64), recordedAt: "2026-12-19T01:02:03Z", memory: null,
+      samples: Array.from({ length: 5 }, () => ({ buildNs: 1000, evalWaitNs: 2000 })) };
+    for (const change of [{ input: "c".repeat(64) }, { device: "gpu" }]) {
+      const path = replying({ version: 2, ok: true, result: { ...profile, ...change } });
+      await expect(runWorker(path, request)).rejects.toThrow(/unexpected result fields/);
+    }
+  });
+
+  it("rejects a GPU attention profile for the wrong fixture", async () => {
+    const result = { version: 1, workload: "attention", device: "gpu", mlx: "0.32.5", input: "a".repeat(64),
+      revision: "b".repeat(64), recordedAt: "2026-12-19T01:02:03Z", memory: null,
+      samples: Array.from({ length: 5 }, () => ({ buildNs: 1000, evalWaitNs: 2000 })) };
+    await expect(runWorker(replying({ version: 2, ok: true, result }), {
+      action: "profile", workload: "attention", device: "gpu",
+    })).rejects.toThrow(/unexpected result fields/);
+  });
+
+  it("rejects a trace for a different device", async () => {
+    const capture = {
+      schema_version: 1, workload: "attention-v1", device: "cpu", mlx_version: "0.32.5",
+      revision: "a".repeat(64), inputs_sha256: "b".repeat(64), dot_sha256: "c".repeat(64),
+      capture_point: "post-forward-pre-eval", anchors: ["attention", "query", "key", "value", "causal_mask"],
+      selected_outputs: { attention: { shape: [1, 1, 32, 64], dtype: "float32" } },
+    };
+    const result = { capture, runtime: { pythonVersion: "3.12.13", mlxVersion: "0.32.5" } };
+    await expect(runWorker(replying({ version: 2, ok: true, result }), {
+      action: "trace", workload: "attention", device: "gpu", out: tempDir(),
+    })).rejects.toThrow(/unexpected result fields/);
+  });
+
   it("bounds output from a worker that does not stop writing", async () => {
     const path = interpreter("exec yes noisy");
     await expect(runWorker(path, { action: "probe" })).rejects.toThrow(/output limit/i);

@@ -1,7 +1,7 @@
 {
   "name": "mlx-graph-axi",
   "version": "0.1.0",
-  "description": "Agent-facing graph validation and reproducible Apple Silicon GCN benchmarks",
+  "description": "Local MLX workload discovery, GCN benchmarking, computation traces and offline topology comparison",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -29,12 +29,13 @@
     "README.md"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', {recursive:true, force:true})\" && tsc && node -e \"for (const f of ['graph.py', 'coordination.py', 'activity.py', 'process_commands.py', 'linux_activity.py', 'vm_activity.py']) require('node:fs').copyFileSync('src/worker/' + f, 'dist/worker/' + f)\"",
+    "build": "node -e \"require('node:fs').rmSync('dist', {recursive:true, force:true})\" && tsc && node scripts/copy-assets.mjs",
     "pretest": "npm run build",
     "test": "vitest run",
     "prepack": "npm run build && npm run skill:check",
     "test:package": "node scripts/test-package.mjs",
-    "test:mlx": "npm run build && MLX_GRAPH_AXI_REAL=1 vitest run test/bench-real.test.ts",
+    "test:mlx": "npm run build && MLX_GRAPH_AXI_REAL=1 vitest run --no-file-parallelism test/trace-real.test.ts test/bench-real.test.ts test/profile-real.test.ts",
+    "test:panel:browser": "playwright test",
     "skill:gen": "node scripts/gen-skill.mjs",
     "skill:check": "node scripts/gen-skill.mjs --check",
     "corpus:build": "npm run build && node scripts/corpus.mjs build",
@@ -43,6 +44,7 @@
     "corpus:gate:repeatability": "npm run build && node scripts/corpus-gate.mjs repeatability"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "^22.10.0",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
