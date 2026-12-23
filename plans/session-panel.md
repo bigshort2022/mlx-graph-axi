@@ -222,6 +222,76 @@ Implementation verified on Apple Silicon with Node 26.7.0 and the native Python 
 - [x] Deployed only the two changed Python files with previous runtime retained. Firefox, saved profile, denied unauthenticated requests and verified GPU attribution checked. Before restart GPU was unavailable, after restart measured; not a controlled whole-service comparison. Live 60-second sample: Python 0.520% of one core, 11.78 MiB; three-process service 1.105%, 46.63 MiB excluding browser. Live process collection median/mean/p95 9.712/10.276/13.130 ms in 30 updates, zero missed ticks.
 - [x] Prepared [TypeScript comparison plan](../docs/superpowers/plans/2026-12-22-typescript-process-observer.md). All 12 examples statically checked. No TypeScript candidate was deployed or benchmarked.
 
+### 2026-12-22 — isolated TypeScript process observer comparison
+
+**Keep optimized Python in the panel.** TypeScript was faster on 120/120 paired requests but exceeded the allowed +2 MiB mean physical footprint in both rounds (+3.03, +5.50 MiB). No new CLI mode, installed addon, panel restart or LaunchAgent change. The candidate is confined to `scripts/process-observer/`.
+
+M4 Pro, macOS 26.4.1 arm64, Node 24.22.2, Python 3.12.13. Same built panel projection and process inventory, not a browser or full-panel measurement. Counted each distinct driver PID once plus its Python child where applicable; the TypeScript worker shares its driver's PID. CPU is a percentage of one core from Mach-scaled user + system time. Footprint is the sum of physical footprints sampled after each request; peak means largest observed sum. Two independent 60-pair rounds (240.21 seconds measured), two-second cadence, 100 ms stagger, alternating leader and reversed first leader. Cold request and four warmups per arm excluded. Each request returned 200 rows, with no partial PID enumerations. No dropped pairs. Pooled percentiles use all 120 observations per engine.
+
+| Round / engine | Cold ms | CPU % | Mean / peak MiB | Collection median / p95 ms | Request median / p95 / max ms | Median readable |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 Python | 36.52 | 0.2692 | 32.48 / 34.10 | 3.832 / 5.772 | 4.803 / 7.403 / 12.721 | 689.5 |
+| 1 TypeScript | 30.06 | 0.2015 | 35.51 / 36.25 | 2.814 / 3.836 | 3.422 / 4.625 / 7.032 | 690.5 |
+| 2 Python | 37.71 | 0.2656 | 32.02 / 33.41 | 3.945 / 5.094 | 4.993 / 6.329 / 7.058 | 706.5 |
+| 2 TypeScript | 30.65 | 0.2060 | 37.52 / 38.32 | 2.966 / 3.578 | 3.593 / 4.238 / 4.960 | 709.5 |
+| Pooled Python | — | 0.2674 | 32.25 / 34.10 | 3.884 / 5.229 | 4.851 / 6.416 / 12.721 | 697 |
+| Pooled TypeScript | — | 0.2037 | 36.51 / 38.32 | 2.909 / 3.680 | 3.521 / 4.432 / 7.032 | 696.5 |
+
+Coverage differed by less than 0.5% per round. CPU and request p95 both improved by more than 10% in each round; pooled reductions were 23.8% and 30.9%. The memory gate failed independently of privacy parity. On a 680-process live comparison, one stable command differed: the candidate preserved and redacted an empty argv[0] rather than shifting subsequent tokens. It also intentionally redacts option-shaped inline source operands. Do not claim byte-identical command output. No command strings retained as evidence. The 36 synthetic counter/ranking inventories agreed. A synthetic full-buffer Darwin read was rejected rather than interpreting a truncated tail as arguments.
+
+Reproduce in a clean isolated checkout with the same dependencies, matching Node headers, `PYTHON` exported to the Python executable and no existing `.corpus/ts-observer`. Build with `npm run build` then `sh scripts/process-observer/build.sh`. `PRIVATE_ENV_FIXTURE=PRIVATE_ENV_FIXTURE node --test --test-concurrency=1 scripts/process-observer/*-check.mjs` passed 29/29. `npm test -- test/panel-monitor.test.ts test/panel-telemetry.test.ts test/process-activity.test.ts` passed 39/39. `"$PYTHON" -I -B scripts/process-observer/compare.py "$(command -v node)" 2` passed the four-pair smoke; change `2` to `60` for the matched comparison. Results do not establish long-run memory stability or justify rollout.
+
+### 2026-12-22 — TypeScript observer memory optimization
+
+**Both isolated performance rounds now pass; leave the live panel on Python.** The optimized benchmark worker uses a 2 MiB V8 young-generation setting (not a total memory cap), reuses ranking records by PID, removes absent identities each scan, and refreshes metadata recency without deleting and reinserting cache hits. Limits remain 200 displayed processes and 1,024 sanitized cache entries. Reusing JSON for transport and changing module format did not consistently reduce footprint and were discarded.
+
+Same M4 Pro, Node 24.22.2, Python 3.12.13, Darwin reader and per-process physical-footprint accounting as above. An isolated extension of `compare.py` measured all three independent arms at two-second cadence, 100 ms apart, cycling all six orderings and reversing the starting order in round two. Each round excluded a separate cold request and four warmups per arm. All 360 timed requests returned 200 rows, no missed phases or partial enumerations. Original TypeScript is the pre-edit snapshot, not the historical run. Peak is the largest sampled footprint. Durations in ms, ordered **median / mean / p95 / max**.
+
+| Round / engine | Cold | CPU % core | Mean / peak MiB | Collection | Request through projection | Median readable |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 Python | 34.89 | 0.2622 | 33.05 / 33.63 | 3.888 / 3.976 / 4.771 / 6.302 | 4.981 / 4.966 / 5.770 / 7.448 | 695 |
+| 1 Original TS | 29.30 | 0.2009 | 36.05 / 37.63 | 2.914 / 2.990 / 3.570 / 4.375 | 3.519 / 3.600 / 4.289 / 4.993 | 696 |
+| 1 Optimized TS | 29.68 | 0.2037 | 34.08 / 37.19 | 2.826 / 2.913 / 3.438 / 4.315 | 3.425 / 3.525 / 4.048 / 5.126 | 697 |
+| 2 Python | 35.53 | 0.2577 | 32.62 / 33.69 | 3.807 / 3.907 / 4.432 / 7.906 | 4.789 / 4.901 / 5.588 / 9.246 | 694.5 |
+| 2 Original TS | 27.57 | 0.1979 | 34.93 / 36.02 | 2.844 / 2.901 / 3.300 / 4.881 | 3.439 / 3.502 / 3.998 / 5.683 | 695 |
+| 2 Optimized TS | 26.70 | 0.2067 | 33.82 / 37.22 | 2.850 / 2.952 / 3.387 / 5.927 | 3.426 / 3.582 / 4.098 / 8.070 | 694.5 |
+| Pooled Python | — | 0.2599 | 32.83 / 33.69 | 3.847 / 3.942 / 4.617 / 7.906 | 4.815 / 4.933 / 5.770 / 9.246 | 695 |
+| Pooled original TS | — | 0.1994 | 35.49 / 37.63 | 2.870 / 2.945 / 3.530 / 4.881 | 3.463 / 3.551 / 4.229 / 5.683 | 695 |
+| Pooled optimized TS | — | 0.2052 | 33.95 / 37.22 | 2.831 / 2.932 / 3.438 / 5.927 | 3.425 / 3.554 / 4.098 / 8.070 | 696 |
+
+Across 240.42 measured seconds, average footprint fell 1.54 MiB versus original TS, at 2.9% higher CPU. Requests were faster than original TS in only 62/120 comparisons, with a higher maximum; no reliable latency gain against that control. Against Python, additional mean footprint was 1.03 and 1.20 MiB (limit 2), with lower CPU and p95 in both rounds and 119/120 faster requests. These are not full-panel or sustained-memory results. Prior command-redaction differences still apply. Require separate panel soak, recovery, packaging and privacy review before switching.
+
+Verification: isolated strict TypeScript and signed-addon build passed; `PRIVATE_ENV_FIXTURE=PRIVATE_ENV_FIXTURE node --test --test-concurrency=1 scripts/process-observer/*-check.mjs` passed 31/31 including repeated/reordered PID deltas, LRU eviction and 36 synthetic Python parity inventories. `npm test -- test/panel-monitor.test.ts test/panel-telemetry.test.ts test/process-activity.test.ts` passed 39/39. Three-arm smoke returned six complete observations per arm. No installation, live configuration or service changes.
+
+### 2026-12-23 — full-panel TypeScript observer soak and recovery
+
+**Decision: do not switch the live panel to TypeScript.** Across the full panel it used 16% less CPU and cut process-scan p95 by 45%, but mean footprint rose 2.60 MiB (gate: 2 MiB) with a 42–49 MiB sawtooth, and it held 7.3 MiB more while paused. The run also exposed a recovery defect shared by both designs, detailed below.
+
+Two private trial LaunchAgents (`KeepAlive`, normal priority), each a copy of the deployed runtime with a shared GPU reader and an empty profile, ran together for 900 s. The only change in the TypeScript arm was a trial-only `hub.js` collector adapter that kept the Python collector's lifecycle (single request slot, 8 s deadline, no restart after failure, reset on resume) and the 2 MiB young-generation worker. Each arm had a separate headless Chromium context, opened 1 s apart. Footprint was sampled each second as physical footprint across the panel and its child processes. CPU included reaped children. Firefox and the live panel were not counted.
+
+| 900 s, 1 Hz | Python observer | TypeScript observer |
+| --- | ---: | ---: |
+| Footprint mean / median / p95 / max (MiB) | 42.88 / 42.99 / 43.47 / 43.49 | 45.48 / 45.37 / 48.96 / 50.24 |
+| Minute medians (MiB) | 42.07–43.47, increasing about 0.1 MiB/min after minute 5 | 41.99–48.82 sawtooth, falling at minute 8 |
+| CPU (% of one core): mean (range) | 1.253 (1.169–1.328) | 1.048 (0.970–1.123) |
+| Descriptors / threads / children | 22–27 / 12 / 2 | 22–27 / 13 / 1 |
+| Process collection median / p95 / p99 / max (ms) | 11.38 / 19.50 / 33.57 / 195.94 | 7.29 / 10.66 / 17.12 / 21.33 |
+| Process event-to-DOM p95 (ms) | 6.9 | 7.5 |
+| Measured events: host / processes / GPU; missed ticks | 906 / 453 / 453; 0 | 905 / 453 / 453; 0 |
+
+Host and GPU collection and delivery matched. Both arms kept the same panel process with no page errors.
+
+Recovery drills, run on both arms after the soak:
+
+- **Viewer disconnect, then reconnect:** both arms paused and released the GPU helper 10.2 s after the viewers closed. Idle footprint was 40.96 MiB for Python and 48.29 MiB for TypeScript. On reconnect, the first measured process sample arrived after 918 ms for Python and 754 ms for TypeScript. In both arms that sample had no rates (0 of 200 rows) and the next had all 200.
+- **30 s whole-tree `SIGSTOP`, as a stand-in for sleep:** TypeScript recovered its process sample 49 ms after `SIGCONT`. That sample's 30.8 s window spanned the gap, and one footprint sample taken 60 s later read 55.96 MiB. In the full run, Python lost its process observer permanently and reported `monitor_unavailable` on all 30 later events; host and GPU recovered in both arms. Python recovered in the one-minute smoke run (31.9 s window) and in all 8 random-phase repeats; TypeScript also recovered in all 8.
+- **Root cause, confirmed in an instrumented copy of the Python arm:** an 8 s request deadline runs out while the panel is suspended with a request in flight. With the observer stopped first so a request was certainly pending, then the whole tree suspended, two of two 30 s trials failed with `timeout pending=true`. The process source then stayed unavailable. A 5 s control recovered (`measured` plus one `stale:observation_late`). libuv on macOS times with `mach_continuous_time`, which keeps counting through system sleep. [INFERENCE] Real sleep during a request (about 7–12 ms of each 2 s cycle) therefore disables process monitoring until the panel restarts. The TypeScript adapter has the same deadline and no-restart design, so the risk is not specific to Python.
+- **Observer killed (smoke run; Python only):** the process source became unavailable after 1.8 s and stayed unavailable, while host and GPU continued. The TypeScript observer is a worker thread with no separate process to kill. A crash in its addon would take the whole panel down, and launchd would then restart it.
+- **Panel `SIGKILL`:** launchd restarted both arms. Both links were ready 1.09 s after the kill, with a new token. Per-arm restart times were polled one after another, so they are not comparable. The old pages stayed `Disconnected · reconnecting` and did not recover until reopened. No orphaned children remained after 5 s. After reopening, the first measured process sample arrived after 2,247 ms for Python (cold interpreter start) and 1,053 ms for TypeScript.
+- **Cleanup:** no trial processes lingered. The live panel was unchanged.
+
+Next fix, before any engine switch: make the native observer deadline survive sleep, either by re-arming when its timer fires late or by restarting a failed observer with backoff, and test a forced in-flight suspension.
+
 ## Follow-ups
 
 None within the approved read-only scope. Process controls, remote access, forecast overlays and standalone-benchmark session recording require separately approved contracts.
